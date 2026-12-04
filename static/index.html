@@ -1824,9 +1824,9 @@ html[lang="ar"] pre,html[lang="ar"] code,html[lang="ar"] kbd{font-family:ui-mono
   .auth-showcase{min-height:650px}
 }
 @media(max-width:760px){
-  #sidebar{height:100vh;height:100dvh;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
-  #sidebar .sb-scroll{flex:0 0 auto;min-height:0;overflow:visible}
-  #sidebar .sb-bottom{margin-top:auto;flex-shrink:0}
+  #sidebar{inset-block-start:var(--visual-viewport-top,0px);inset-block-end:auto;height:100vh;height:100dvh;height:var(--visual-viewport-height,100dvh);max-height:var(--visual-viewport-height,100dvh);overflow:hidden;overscroll-behavior:contain}
+  #sidebar .sb-scroll{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+  #sidebar .sb-bottom{margin-top:8px;flex:0 0 auto}
   #authOverlay{align-items:flex-start;padding:12px;min-height:100dvh}
   #authOverlay .auth-shell{display:flex;flex-direction:column;min-height:0;gap:9px;padding:8px;border-radius:24px;box-shadow:0 18px 55px rgba(48,42,79,.2);margin:auto 0}
   .auth-showcase{min-height:340px;padding:23px;border-radius:17px}
@@ -5319,13 +5319,19 @@ document.addEventListener('keydown', e => {
   // the pinned composer by that exact delta instead of letting it sit behind keys.
   const syncMobileKeyboardInset = () => {
     const viewport = window.visualViewport;
-    const inset = viewport && isMobile() ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0;
+    const mobile = isMobile();
+    const height = mobile && viewport ? viewport.height : window.innerHeight;
+    const top = mobile && viewport ? viewport.offsetTop : 0;
+    const inset = mobile && viewport ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0;
+    document.documentElement.style.setProperty('--visual-viewport-height', Math.round(height) + 'px');
+    document.documentElement.style.setProperty('--visual-viewport-top', Math.round(top) + 'px');
     document.documentElement.style.setProperty('--keyboard-offset', Math.round(inset) + 'px');
   };
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', syncMobileKeyboardInset, {passive:true});
     window.visualViewport.addEventListener('scroll', syncMobileKeyboardInset, {passive:true});
   }
+  addEventListener('resize', syncMobileKeyboardInset, {passive:true});
   addEventListener('orientationchange', syncMobileKeyboardInset, {passive:true});
   syncMobileKeyboardInset();
 
