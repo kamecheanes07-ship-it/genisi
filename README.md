@@ -35,6 +35,6 @@ Multiple images (up to the six attachment limit) are handled individually: the f
 
 ### 3D Studio
 
-Signed-in users can open **3D** from the composer and enter a short English object description. A third-party service generates Three.js code; Genisi renders it in a sandboxed, opaque-origin iframe with network connections blocked. The preview can be rotated and exported to GLB. It is a separate studio, not an automatic chat tool, and results are not saved to chat: download before closing. The experimental model has a limited vocabulary and may return invalid or inaccurate objects; the external service may be unavailable. Generated code can still consume browser resources despite the sandbox.
+Three-dimensional scenes are created through the chat's `draw_3d` tool when tools are enabled. Genisi 4 Atlas (the existing Qwen language model) generates Three.js code; the code is rendered in an opaque-origin iframe with network access blocked, and the preview can be rotated and exported to GLB. There is no separate 3D composer button or external 3D provider. The language model can still produce invalid or approximate geometry, and generated code may consume browser resources despite the sandbox.
 
 The offline viewer bundles Three.js 0.161.0 (license: `static/three-license.txt`). To rebuild `static/three-viewer.html` from `static/three-viewer-source.js`, install development-only `three@0.161.0` and `esbuild@0.25.5`, then run `node scripts/build-three-viewer.mjs`. No npm dependency is needed at runtime.

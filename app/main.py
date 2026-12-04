@@ -18,7 +18,8 @@ import uuid
 from contextlib import aclosing, suppress
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
+from xml.etree import ElementTree
 
 import httpx
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
@@ -1679,73 +1680,6 @@ async def qwen_model_once(request: Request, payload: dict[str, Any] = Body(...))
         raise HTTPException(502, _model_error_message("Atlas", exc)) from exc
 
 
-class ThreeDRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=300)
-
-
-@app.post("/api/models/3d/generate")
-async def generate_3d_model(request: Request, payload: ThreeDRequest) -> dict[str, Any]:
-    """Collect the fixed provider's SSE code; execution is isolated in the browser."""
-    await require_genisi_csrf(request)
-    user = current_user(request)
-    _rate_limit("3d:" + _sha(str(user["id"])), 12, 300)
-    prompt = payload.prompt.strip()
-    if not prompt:
-        raise HTTPException(422, "Please describe the object.")
-    try:
-        async with asyncio.timeout(150):
-            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0), follow_redirects=False) as client:
-                async with client.stream("POST", "https://starpowertechnology-wvy-3d-23m.hf.space/api/generate",
-                        json={"prompt": prompt, "format": "threejs", "temperature": 0.45},
-                        headers={"Accept": "text/event-stream"}) as upstream:
-                    if not 200 <= upstream.status_code < 300:
-                        raise ModelUpstreamError("start", upstream.status_code, upstream.headers.get("retry-after"))
-                    if "text/event-stream" not in upstream.headers.get("content-type", "").lower():
-                        raise ModelUpstreamError("protocol")
-                    decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
-                    buffer = ""
-                    pieces: list[str] = []
-                    total = 0
-                    done = False
-                    async for chunk in upstream.aiter_bytes():
-                        if await request.is_disconnected():
-                            raise asyncio.CancelledError()
-                        total += len(chunk)
-                        if total > 256_000:
-                            raise ModelUpstreamError("protocol")
-                        buffer += decoder.decode(chunk).replace("\r", "")
-                        while "\n\n" in buffer:
-                            block, buffer = buffer.split("\n\n", 1)
-                            raw = "\n".join(line[5:].lstrip() for line in block.split("\n") if line.startswith("data:"))
-                            if not raw:
-                                continue
-                            try:
-                                event = json.loads(raw)
-                            except (ValueError, TypeError) as exc:
-                                raise ModelUpstreamError("protocol") from exc
-                            if not isinstance(event, dict) or event.get("error"):
-                                raise ModelUpstreamError("provider")
-                            piece = event.get("t")
-                            if piece is not None:
-                                if not isinstance(piece, str):
-                                    raise ModelUpstreamError("protocol")
-                                pieces.append(piece)
-                            if event.get("done") is True:
-                                done = True
-                                break
-                        if done:
-                            break
-                    code = "".join(pieces)
-                    if not done or not code.strip() or len(code) > 100_000:
-                        raise ModelUpstreamError("protocol")
-                    return {"ok": True, "code": code}
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        _log_model_error("3D", exc)
-        raise HTTPException(502, _model_error_message("3D", exc)) from exc
-
-
 # Carbon uses the public Ornith Space; its owner manages its API key.
 async def _carbon_request_body(request: Request) -> dict[str, Any]:
     body = bytearray()
@@ -2475,24 +2409,70 @@ def _html_to_clean_text(raw_html: str) -> str:
 
 
 def _parse_ddg_html(raw_html: str) -> list[dict[str, str]]:
+    """Parse current and older DuckDuckGo markup regardless of attribute order."""
     results: list[dict[str, str]] = []
     seen: set[str] = set()
-    link_re = re.compile(r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>', re.I)
-    snip_re = re.compile(r'class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)</(?:a|div|span)>', re.I)
-    links = link_re.findall(raw_html)
-    snips = [ _html_to_clean_text(s) for s in snip_re.findall(raw_html) ]
+    links: list[tuple[str, str]] = []
+    for match in re.finditer(r'<a\b([^>]*)>([\s\S]*?)</a>', raw_html or '', re.I):
+        attrs, raw_title = match.groups()
+        classes = re.search(r"""\bclass\s*=\s*["']([^"']+)["']""", attrs, re.I)
+        if not classes or not re.search(r'(?:^|\s)(?:result__a|result-link)(?:\s|$)', classes.group(1), re.I):
+            continue
+        href = re.search(r"""\bhref\s*=\s*["']([^"']+)["']""", attrs, re.I)
+        if href:
+            links.append((html_mod.unescape(href.group(1)).strip(), raw_title))
+
+    snips: list[str] = []
+    for match in re.finditer(r'<(?:a|div|span)\b([^>]*)>([\s\S]*?)</(?:a|div|span)>', raw_html or '', re.I):
+        attrs, raw_snippet = match.groups()
+        classes = re.search(r"""\bclass\s*=\s*["']([^"']+)["']""", attrs, re.I)
+        if classes and re.search(r'(?:^|\s)(?:result__snippet|result-snippet)(?:\s|$)', classes.group(1), re.I):
+            clean = _html_to_clean_text(raw_snippet)
+            if clean:
+                snips.append(clean)
+
     for idx, (href, raw_title) in enumerate(links):
-        url = html_mod.unescape(href).strip()
-        if "uddg=" in url:
-            m_u = re.search(r"[?&]uddg=([^&]+)", url)
-            if m_u:
-                url = unquote(m_u.group(1))
-        if not url.startswith(("http://", "https://")) or url in seen:
+        try:
+            parsed = urlsplit(href if not href.startswith('//') else 'https:' + href)
+        except ValueError:
+            continue
+        url = href
+        if 'duckduckgo.com' in (parsed.hostname or '').lower():
+            destination = parse_qs(parsed.query).get('uddg', [])
+            if not destination:
+                continue
+            url = destination[0]
+        if not url.startswith(('http://', 'https://')) or url in seen:
+            continue
+        try:
+            if 'duckduckgo.com' in (urlsplit(url).hostname or '').lower():
+                continue
+        except ValueError:
             continue
         seen.add(url)
         title = _html_to_clean_text(raw_title)
-        snippet = snips[idx] if idx < len(snips) else ""
+        snippet = snips[idx] if idx < len(snips) else ''
         if title:
+            results.append({'title': title[:200], 'url': url[:500], 'snippet': snippet[:360]})
+        if len(results) >= 8:
+            break
+    return results
+
+
+def _parse_bing_rss(raw_xml: str) -> list[dict[str, str]]:
+    """Extract a small, text-only result set from Bing's RSS search fallback."""
+    try:
+        root = ElementTree.fromstring(raw_xml or "")
+    except ElementTree.ParseError:
+        return []
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in root.findall(".//item"):
+        title = _html_to_clean_text(item.findtext("title") or "")
+        url = (item.findtext("link") or "").strip()
+        snippet = _html_to_clean_text(item.findtext("description") or "")
+        if title and url.startswith(("http://", "https://")) and url not in seen:
+            seen.add(url)
             results.append({"title": title[:200], "url": url[:500], "snippet": snippet[:360]})
         if len(results) >= 8:
             break
@@ -2501,26 +2481,41 @@ def _parse_ddg_html(raw_html: str) -> list[dict[str, str]]:
 
 @app.post("/api/tools/web-search")
 async def tool_web_search_python(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """Run web search directly from Python without browser CORS proxies."""
+    """Search with DuckDuckGo HTML/Lite and fall back to Bing RSS if markup is blocked or changed."""
     _rate_limit("web-search:" + _sha(_client_ip(request)), 20, 60)
     query = str(payload.get("query") or "").strip()[:400]
     if not query:
         raise HTTPException(422, "عبارة البحث مطلوبة")
+
+    providers = (
+        ("https://html.duckduckgo.com/html/", {"q": query}, _parse_ddg_html),
+        ("https://lite.duckduckgo.com/lite/", {"q": query}, _parse_ddg_html),
+        ("https://www.bing.com/search", {"q": query, "format": "rss", "setlang": "ar"}, _parse_bing_rss),
+    )
+    failures: list[str] = []
+    responded = False
     try:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-            r = await client.get(
-                "https://html.duckduckgo.com/html/",
-                params={"q": query},
-                headers=_DEFAULT_OUTBOUND_HEADERS,
-            )
-            if r.status_code >= 400:
-                raise HTTPException(502, f"خدمة البحث أعادت HTTP {r.status_code}")
-            results = _parse_ddg_html(r.text or "")
-            return {"ok": True, "query": query, "results": results}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(502, f"تعذر تنفيذ البحث عبر الخادم: {str(exc)[:220]}") from exc
+        async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=3.0), follow_redirects=True) as client:
+            for url, params, parser in providers:
+                try:
+                    response = await client.get(url, params=params, headers=_DEFAULT_OUTBOUND_HEADERS)
+                    if response.status_code >= 400:
+                        failures.append(f"HTTP {response.status_code}")
+                        continue
+                    responded = True
+                    results = parser(response.text or "")
+                    if results:
+                        return {"ok": True, "query": query, "provider": urlsplit(url).hostname, "results": results}
+                except httpx.HTTPError as exc:
+                    failures.append(type(exc).__name__)
+                    continue
+    except httpx.HTTPError as exc:
+        failures.append(type(exc).__name__)
+
+    if responded:
+        return {"ok": True, "query": query, "results": [], "message": "لم تُرجع محركات البحث نتائج قابلة للقراءة."}
+    detail = ", ".join(failures[-3:]) or "no search provider responded"
+    raise HTTPException(502, f"تعذر الوصول إلى مزودات البحث حالياً ({detail}). حاول مرة أخرى أو أعد صياغة البحث.")
 
 
 @app.post("/api/tools/read-url")
