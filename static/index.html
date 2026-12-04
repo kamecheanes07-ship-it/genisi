@@ -1959,6 +1959,28 @@ html[lang="fr"] #authOverlay.auth-loading:after{content:'Vérification de votre 
 @media(max-width:760px){.auth-showcase:after{background:linear-gradient(180deg,transparent 18%,rgba(40,25,75,.38) 54%,rgba(35,22,67,.67) 100%)}}
 @media(prefers-reduced-motion:reduce){.auth-art{animation:none}.auth-story-dots button{transition:none}}
 
+/* Future model labels are visible but intentionally non-interactive until connected. */
+.soon-badge{display:inline-flex;align-items:center;justify-content:center;margin-inline-start:8px;padding:3px 7px;border:1px solid var(--border2);border-radius:99px;color:var(--text3);font:600 9px/1.2 var(--font);white-space:nowrap}
+.pi.dis{opacity:.56;cursor:not-allowed}
+
+/* Keep the mobile composer above safe areas, browser chrome and the virtual keyboard. */
+:root{--keyboard-offset:0px}
+@media(max-width:760px){
+  #viewHome{overflow-y:auto;overscroll-behavior:contain}
+  #viewHome .hero{height:auto;min-height:100%;padding-bottom:calc(142px + env(safe-area-inset-bottom,0px));}
+  #viewHome #homeSlot{position:fixed;z-index:56;inset-inline:0;bottom:calc(var(--keyboard-offset) + env(safe-area-inset-bottom,0px));width:auto;margin:0;padding:8px max(8px,env(safe-area-inset-left,0px)) 8px max(8px,env(safe-area-inset-right,0px));background:linear-gradient(180deg,rgba(6,7,8,0),var(--bg) 24%);}
+  #viewHome #homeSlot .composer{width:100%;max-width:880px;margin:0 auto;}
+  #viewChat #bottom{position:fixed;z-index:56;inset-inline:0;bottom:calc(var(--keyboard-offset) + env(safe-area-inset-bottom,0px));padding:6px max(8px,env(safe-area-inset-left,0px)) 8px max(8px,env(safe-area-inset-right,0px));}
+  #viewChat #bottomInner{width:100%;max-width:880px;margin:0 auto;}
+  #viewChat #threadWrap{padding-bottom:calc(140px + env(safe-area-inset-bottom,0px));}
+}
+@media(max-width:760px) and (max-height:640px){
+  #viewHome .hero{padding-top:0;padding-bottom:calc(118px + env(safe-area-inset-bottom,0px));}
+  #viewHome #hello{padding-top:calc(48px + env(safe-area-inset-top,0px));}
+  #viewHome #sugList{display:none}
+  #headline{margin-bottom:12px}
+  #viewChat #thread{gap:13px}
+}
 
 </style>
 </head>
@@ -2161,7 +2183,7 @@ html[lang="fr"] #authOverlay.auth-loading:after{content:'Vérification de votre 
         <div class="auth-origin"><span class="auth-origin-dot"></span><span id="authOrigin">ذكاء اصطناعي جزائري</span><span class="auth-origin-divider">/</span><span id="authWorld">من الجزائر إلى العالم</span></div>
         <div class="auth-story" aria-live="off">
           <div class="auth-story-kicker" id="authStoryKicker">النماذج اللغوية</div>
-          <h2 id="authStoryTitle" dir="ltr">Genisi 4.1 Carbon</h2>
+          <h2 id="authStoryTitle" dir="ltr">Genisi 5 Aether</h2>
           <p id="authStoryDescription">أحدث نموذج من AnesNT، لأفكار أكبر ومحادثات أذكى.</p>
         </div>
         <div class="auth-story-controls" dir="ltr">
@@ -5309,6 +5331,19 @@ document.addEventListener('keydown', e => {
   setSidebar(false);
   let wasMobile = isMobile();
   addEventListener('resize', () => { const m = isMobile(); if (m !== wasMobile){ wasMobile = m; setSidebar(false); } });
+  // iOS/Android visual viewport shrinks when the software keyboard opens. Lift
+  // the pinned composer by that exact delta instead of letting it sit behind keys.
+  const syncMobileKeyboardInset = () => {
+    const viewport = window.visualViewport;
+    const inset = viewport && isMobile() ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0;
+    document.documentElement.style.setProperty('--keyboard-offset', Math.round(inset) + 'px');
+  };
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncMobileKeyboardInset, {passive:true});
+    window.visualViewport.addEventListener('scroll', syncMobileKeyboardInset, {passive:true});
+  }
+  addEventListener('orientationchange', syncMobileKeyboardInset, {passive:true});
+  syncMobileKeyboardInset();
 
   // Google OAuth callback: /#token=...&user=...
   if (location.hash.length > 1){
@@ -6939,7 +6974,9 @@ $('#setClose').addEventListener('click', () => { saveState(); });
   const ROUTER_VERSION = '58.65.7-python-direct';
   const DEFAULT_QWEN_SPACE = '/api/models/qwen';
   // Keep the user's explicit model selection across reloads.
-  state.routeMode = localStorage.getItem('g3_route_mode') === 'carbon' ? 'carbon' : 'auto';
+  // Older Carbon selections are retired; keep existing users on the working Atlas route.
+  state.routeMode = 'auto';
+  if (localStorage.getItem('g3_route_mode') === 'carbon') localStorage.setItem('g3_route_mode', 'auto');
   S.model = state.routeMode;
   state.qwenOmniSpace = DEFAULT_QWEN_SPACE;
   state.qwenOmniEndpoint = 'chat_predict';
@@ -7489,24 +7526,34 @@ $('#setClose').addEventListener('click', () => { saveState(); });
   routerSettings.style.display = 'none';
   blk.after(routerSettings);
 
-  function selectRouteMode(mode){
-    state.routeMode=mode === 'carbon' ? 'carbon' : 'auto';
-    localStorage.setItem('g3_route_mode',state.routeMode);
-    S.model=state.routeMode; localStorage.setItem('g3_model',S.model);
+  function selectRouteMode(_mode){
+    // Atlas is the only connected language model. The announced Genisi 5 models
+    // stay visible but disabled until their provider integrations are configured.
+    state.routeMode='auto';
+    localStorage.setItem('g3_route_mode','auto');
+    S.model='auto'; localStorage.setItem('g3_model','auto');
     syncDeep(); applyLang();
     const voiceModel = $('#voiceModelBtn');
     if (voiceModel) voiceModel.innerHTML = '<span>' + modelLabel(S.model) + '</span> ' + I.chev;
   }
-  modelLabel = function(){ return state.routeMode === 'carbon' ? ROUTE_NAMES.carbon : ROUTE_NAMES.auto; };
+  modelLabel = function(){ return 'Genisi 4 Atlas'; };
   openModelMenu = function(anchor){
-    const modelItems=[{
-      html:'<span style="font-size:17px">✦</span>', label:ROUTE_NAMES.auto,
-      small:ROUTE_DESCRIPTIONS.auto, sel:state.routeMode==='auto', fn:()=>selectRouteMode('auto')
+    const lang=S.lang==='en'?'en':S.lang==='fr'?'fr':'ar';
+    const locked = lang==='en'?'Locked until connected':lang==='fr'?'Verrouillé jusqu’à connexion':'مغلق حتى ربط الخدمة';
+    const current = lang==='en'?'Connected model · chat, coding and analysis':lang==='fr'?'Modèle connecté · chat, code et analyse':'النموذج المتصل · محادثة وبرمجة وتحليل';
+    const items=[{
+      html:'<span style="font-size:17px">✦</span>', label:'Genisi 4 Atlas',
+      small:current, sel:true, fn:()=>selectRouteMode('auto')
     },{
-      html:'<span style="font-size:17px">✦</span>', label:ROUTE_NAMES.carbon,
-      small:'بث مباشر · تحليل الصور', sel:state.routeMode==='carbon', fn:()=>selectRouteMode('carbon')
+      html:'<span style="font-size:16px">◌</span>', label:'Genisi 5 Aether',
+      small:(lang==='en'?'Fast and lightweight · ':lang==='fr'?'Rapide et léger · ':'خفيف وسريع · ')+locked,
+      disabled:true, trailing:'<span class="soon-badge">'+(lang==='en'?'SOON':lang==='fr'?'BIENTÔT':'قريباً')+'</span>'
+    },{
+      html:'<span style="font-size:16px">⬡</span>', label:'Genisi 5 Nexus',
+      small:(lang==='en'?'Next giant model · ':lang==='fr'?'Prochain modèle géant · ':'النموذج العملاق الجديد · ')+locked,
+      disabled:true, trailing:'<span class="soon-badge">'+(lang==='en'?'SOON':lang==='fr'?'BIENTÔT':'قريباً')+'</span>'
     }];
-    openPop('#modelPop',anchor,modelItems.concat([{sep:1},{html:I.sliders,label:'الإعدادات',small:'تفضيلات Genisi',fn:openSettings}]));
+    openPop('#modelPop',anchor,items.concat([{sep:1},{html:I.sliders,label:T().settings,small:'Genisi',fn:openSettings}]));
   };
 
   async function discoverGradio(_space, preferredEndpoint){
@@ -8189,8 +8236,9 @@ const AT = () => atlasText[S.lang==='fr'?'fr':S.lang==='en'?'en':'ar'];
 
 // A lightweight, accessible, video-like tour; no video or external media is fetched.
 const AUTH_STORIES = [
-  {title:'Genisi 4.1 Carbon', category:{ar:'النماذج اللغوية',en:'LANGUAGE MODELS',fr:'MODÈLES DE LANGAGE'}, description:{ar:'أحدث نموذج من AnesNT، لأفكار أكبر ومحادثات أذكى.',en:'The latest model from AnesNT, for bigger ideas and smarter conversations.',fr:'Le dernier modèle AnesNT, pour des idées plus grandes et des conversations plus intelligentes.'}},
-  {title:'Genisi 4 Atlas', category:{ar:'النماذج اللغوية',en:'LANGUAGE MODELS',fr:'MODÈLES DE LANGAGE'}, description:{ar:'مساحتك للمحادثة والبرمجة والتحليل، من الفكرة إلى الإنجاز.',en:'Your space for conversation, coding and analysis, from idea to execution.',fr:'Votre espace de conversation, de code et d’analyse, de l’idée à la réalisation.'}},
+  {title:'Genisi 5 Aether', category:{ar:'نموذج قادم · غير متصل',en:'COMING MODEL · OFFLINE',fr:'MODÈLE À VENIR · HORS LIGNE'}, description:{ar:'نموذج خفيف وسريع. سيبقى مغلقاً إلى أن تكتمل خدمته.',en:'A lightweight, fast model. Locked until its service is connected.',fr:'Un modèle léger et rapide. Verrouillé jusqu’à la connexion du service.'}},
+  {title:'Genisi 4 Atlas', category:{ar:'النموذج المتاح',en:'AVAILABLE MODEL',fr:'MODÈLE DISPONIBLE'}, description:{ar:'مساحتك للمحادثة والبرمجة والتحليل، من الفكرة إلى الإنجاز.',en:'Your space for conversation, coding and analysis, from idea to execution.',fr:'Votre espace de conversation, de code et d’analyse, de l’idée à la réalisation.'}},
+  {title:'Genisi 5 Nexus', category:{ar:'نموذج قادم · غير متصل',en:'COMING MODEL · OFFLINE',fr:'MODÈLE À VENIR · HORS LIGNE'}, description:{ar:'النموذج العملاق القادم. سيبقى مغلقاً حتى ربط الخدمة.',en:'The next giant model. Locked until its service is connected.',fr:'Le prochain modèle géant. Verrouillé jusqu’à la connexion du service.'}},
   {title:'Genisi 1 Speak', category:{ar:'التحدث',en:'VOICE',fr:'VOIX'}, description:{ar:'تحدث بشكل طبيعي، ودع أفكارك تأخذ صوتاً.',en:'Speak naturally and give your ideas a voice.',fr:'Parlez naturellement et donnez une voix à vos idées.'}},
   {title:'Genisi 2 Sona', category:{ar:'الفيديوهات',en:'VIDEO',fr:'VIDÉO'}, description:{ar:'من فكرة بسيطة إلى مشاهد تتحرك أمامك.',en:'Turn a simple idea into moving scenes.',fr:'Transformez une idée en scènes animées.'}},
   {title:'Genisi 2 Art', category:{ar:'الصور',en:'IMAGES',fr:'IMAGES'}, description:{ar:'تخيّل ما تريد، واستكشفه بصورة جديدة.',en:'Imagine what you want and explore it in a new light.',fr:'Imaginez ce que vous voulez et explorez-le sous un nouveau jour.'}},

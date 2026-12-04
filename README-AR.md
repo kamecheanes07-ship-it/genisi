@@ -1,4 +1,8 @@
-# Genisi 4 Atlas — Portable Secure Release 58.65.6 (Windows 12 Embedded System Prompt)
+# Genisi 4 Atlas — Next.js chat + secure FastAPI backend
+
+> **واجهة Next.js الجديدة:** واجهة App Router عربية ومتجاوبة صُممت لتبقى قريبة من هوية Genisi الداكنة، مع تثبيت شريط الكتابة فوق لوحة مفاتيح الهاتف، بحث ويب فعلي عبر الخادم، عرض Markdown بعد تنقيته، وإظهار خطوات الوكيل عند تشغيل أدوات مساحة العمل الحقيقية. زر الوكيل يتاح فقط لحساب المالك عند إعداد `SANDBOX_MODE=local` و`SANDBOX_OWNER_EMAIL`؛ وإلا يوضح سبب القفل ولا يدّعي تشغيل أدوات. قائمة النماذج تعرض Genisi 5 Aether وGenisi 5 Nexus كخيارات مقفلة حتى ربط مزوديهما. يبقى Genisi 4 Atlas النموذج المتصل. الواجهة السابقة بكل أدواتها محفوظة على `/classic`.
+>
+> تُبنى Next.js كـ static export داخل `web/build` لتُعرض من FastAPI على **النطاق نفسه**؛ لا نحتاج خادماً ثانياً أو CORS بين الواجهة والـAPI. هذا يحافظ على مسارات Cookies وCSRF الحالية ويقلل سطح النشر.
 
 يمكن استضافة هذه النسخة **خارج Hugging Face Spaces**. يمكن تشغيلها على أي استضافة تدعم Docker أو Python/ASGI (مثل Render أو Railway أو VPS أو أي مزود حاويات). تظل خدمات Hugging Face متصلة بها من جهة الخادم: تُحفظ الحسابات والذاكرة والمحادثات في Dataset الخاصة `AnesKAM/Genisi-users`، ويستخدم نموذج اللغة مساحة `Qwen/Qwen3.5-Omni-Offline-Demo`.
 
@@ -28,7 +32,7 @@
 Browser
   │ HTTPS (same origin)
   ▼
-Genisi FastAPI + HTML + Node.js workspace (Docker)
+Genisi FastAPI + Next.js App Router export + Node.js workspace (Docker)
   ├── Hugging Face Hub Dataset API
   │     └── AnesKAM/Genisi-users (private, encrypted records)
   ├── Qwen/Qwen3.5-Omni-Offline-Demo (Atlas)
@@ -50,8 +54,13 @@ app/
   agent.py
   worker_client.py
   windows12_prompt.py # Full built-in Windows 12 design System Prompt
+web/                 # Next.js App Router frontend, statically exported at build
+  app/page.tsx        # Responsive chat, auth, model picker and web-search flow
+  app/styles.css
+  package.json
+  next.config.mjs
 static/
-  index.html
+  index.html          # Previous feature-complete UI, kept at /classic
 ```
 
 ## أسرار Hugging Face — لا تعتمد على Spaces
@@ -82,11 +91,11 @@ static/
 
 المساحة تقدم واجهة نصية عبر Gradio ولا تعرض استدعاء أدوات OpenAI الأصلي؛ يستخدم الوكيل بروتوكول JSON نصياً للأدوات، وقد لا يلتزم النموذج به دائماً. تُنفذ الأدوات المتاحة فقط بعد التحقق من صيغة الطلب، ويظل مشغل مساحة العمل المحلي خاضعاً لإعدادات المالك أدناه. إجابة الوكيل الخادمي تنتظر اكتمال رد المساحة قبل عرضها، بينما تدفق المحادثة المعتاد يبقى متاحاً.
 
-### Genisi 4.1 Carbon — مساحة Ornith
+### تكامل Carbon القديم — غير معروض ولا قابل للاختيار
 
-يستعمل Carbon مساحة `ornith-ai/Ornith-1.5-122B` العامة للمحادثة، دون توكن Z.AI أو مفتاح API في Genisi. مالك المساحة يضبط مفتاح `ORNITH_API_KEY` الخاص به ويتحكم في توفرها وحدودها وتكلفتها. يبث مسار المساحة النص، لكن الكود المنشور لا يمرّر حقول التفكير ولا يوفّر مفتاحاً لفرضه؛ يطلب Genisi التفكير حسب نوع المهمة عبر تعليمات نصية مثل Atlas، لكنه غير مضمون ولا يفعّل التفكير الأصلي إجبارياً.
+أُزيل خيار Carbon من قوائم النماذج. يبقى مسار Ornith القديم في الخادم فقط لتوافق التطبيقات/السجلات السابقة؛ الواجهة الجديدة والواجهة الكاملة `/classic` لا تتيحان اختياره. النموذجان المعلنان Genisi 5 Aether وGenisi 5 Nexus مقفلان حتى إعداد مزوديهما. Atlas هو النموذج المتصل حالياً.
 
-بالنسبة للصورة الواحدة، تُرسل إلى مساحة Qwen Omni لتوليد وصف بصري واستخراج النص ذي الصلة بالسؤال، ثم يُرسل الوصف إلى Ornith للإجابة. يُحفظ الوصف في سجل المحادثة للمتابعة، ويُزامن مع السجل إذا كانت المزامنة مفعّلة. هذه رؤية غير مباشرة قد تفوّت تفاصيل أو تخطئ في النص؛ إن فشل Qwen يظهر خطأ ولا تُختلق إجابة. تُرسل نصوص المستندات المستخرجة محلياً إلى Ornith؛ الصوت والفيديو غير مدعومين في Carbon. Atlas يبقى على Qwen. كلا المساحتين خارجيتان وقد تتغيران أو تتوقفان أو تفرضان حدوداً.
+معلومات التوثيق القديمة عن Ornith لا تعني أن Carbon متاح ضمن قائمة النماذج الحالية.
 
 ### متغيرات اختيارية أخرى
 
@@ -129,7 +138,19 @@ docker build -t genisi:58.65.5 .
 docker run --env-file .env -p 8000:8000 genisi:58.65.5
 ```
 
-افتح `http://localhost:8000`. للتطوير المحلي عبر HTTP فقط اضبط `ENVIRONMENT=development` و`COOKIE_SECURE=0`؛ لا تستخدم هذا الإعداد على موقع عام.
+افتح `http://localhost:8000`. يبني Docker واجهة Next.js تلقائياً ثم يخدمها FastAPI من المسار نفسه.
+
+للتطوير على الواجهة مع FastAPI محلياً:
+
+```bash
+cd web
+npm ci
+npm run dev
+```
+
+يعرض Next.js بيئة التطوير على المنفذ `3000` ويوجّه `/api/*` إلى FastAPI على `http://127.0.0.1:8000`. شغّل FastAPI في نافذة ثانية. للتطوير المحلي عبر HTTP فقط اضبط `ENVIRONMENT=development` و`COOKIE_SECURE=0`؛ لا تستخدم هذا الإعداد على موقع عام.
+
+تظل الواجهة القديمة بكل أدواتها متاحة من `/classic`.
 
 ## ما يتصل بـ Hugging Face تحديدًا؟
 

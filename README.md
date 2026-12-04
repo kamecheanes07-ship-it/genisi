@@ -8,11 +8,11 @@ app_port: 8000
 pinned: false
 ---
 
-# Genisi 4 Atlas — Portable Secure Release 58.65.6 — Windows 12 Embedded System Prompt
+# Genisi 4 Atlas — Next.js chat + secure FastAPI backend
 
-Portable Docker/FastAPI application. Hugging Face Spaces is optional as a host. The application uses Hugging Face Hub Dataset `AnesKAM/Genisi-users` for persistent encrypted user data, uses the public `Qwen/Qwen3.5-Omni-Offline-Demo` Space for Atlas, and uses the public Ornith Space for Carbon.
+The default chat is an Arabic-first, responsive **Next.js App Router** interface. Docker statically exports the frontend and FastAPI serves it on the same origin as the existing API, so authentication cookies and CSRF continue to use the secure backend paths. The visual design keeps Genisi's dark identity, fixes the mobile composer around safe areas/virtual keyboards, sanitizes rendered Markdown, and connects web search through the backend. A real workspace-agent toggle is available only to the configured sandbox owner; it reports tool activity and remains locked for other accounts. The previous full-featured interface is preserved at `/classic`.
 
-Carbon uses the public Ornith-1.5-122B Hugging Face Space for chat, not Z.AI or an API key in this app. Availability, quotas and API costs are controlled by the Space owner, who configures their own `ORNITH_API_KEY`. Genisi requests task-sensitive reasoning using the same text-based prompting as Atlas; this is best-effort, not a guaranteed native reasoning mode. The Space streams answer text but its published handler discards native reasoning fields and exposes no thinking switch. Text and locally extracted document content are sent to the Ornith Space. For a single image, Genisi sends it to the Qwen Omni Space for a question-focused description and visible-text transcription, then sends that description (not the image) to Ornith. The description is saved with chat history for follow-up questions (and synced if history sync is enabled). This is indirect vision and can miss details or misread text; it fails explicitly if Qwen is unavailable. Audio/video attachments remain unsupported in Carbon. Atlas stays on Qwen. Both Spaces are external services and may change, queue, rate-limit or be unavailable.
+Genisi 4 Atlas remains the connected model and uses the public `Qwen/Qwen3.5-Omni-Offline-Demo` Space. **Genisi 5 Aether** (lightweight/fast) and **Genisi 5 Nexus** (the next giant model) appear in the picker as locked until their integrations are configured. The retired Carbon option is not selectable in either interface; legacy backend code remains only for compatibility with previous deployments.
 
 See [README-AR.md](README-AR.md) for deployment on Render, Railway, VPS, or any Docker host.
 

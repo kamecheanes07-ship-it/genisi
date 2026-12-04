@@ -1,4 +1,4 @@
-# Genisi portable Docker image: Node 22 for the Next.js workspace + Python 3.11 for FastAPI.
+# Next.js App Router frontend (static export) + secure FastAPI backend.
 FROM node:22-bookworm-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -13,12 +13,18 @@ RUN apt-get update \
 ENV PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /app
+COPY web/package.json web/package-lock.json /app/web/
+COPY web/next.config.mjs web/tsconfig.json web/next-env.d.ts /app/web/
+COPY web/app /app/web/app
+RUN cd /app/web && npm ci --no-audit --no-fund && npm run build
+
 COPY requirements.txt /app/requirements.txt
 RUN python -m pip install --upgrade pip \
     && python -m pip install -r /app/requirements.txt
 
 COPY app/ /app/app/
 COPY static/ /app/static/
+COPY web/build/ /app/web/build/
 
 # The official Node image already provides the non-root `node` account (UID 1000).
 RUN mkdir -p /app/data /tmp/genisi-workspaces \

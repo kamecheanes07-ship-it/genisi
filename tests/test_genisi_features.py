@@ -690,15 +690,12 @@ class GenisiMediaVoiceMusicTests(unittest.TestCase):
             "Access-Control-Request-Headers": "content-type",
         }
         with patch("app.main.httpx.AsyncClient", _FakeModelsAsyncClient):
-            # 1) Preflight OPTIONS returns CORS headers
+            # Same-origin frontend is the default; unconfigured cross-origin sites get no CORS grant.
             opt = self.client.options("/api/models/qwen/once", headers=cross_origin_headers)
-            self.assertEqual(opt.status_code, 200)
-            self.assertEqual(
-                opt.headers.get("access-control-allow-origin"),
-                "https://mobile-client.example.org",
-            )
+            self.assertEqual(opt.status_code, 400)
+            self.assertIsNone(opt.headers.get("access-control-allow-origin"))
 
-            # 2) Cross-origin POST on Qwen once works without 403 CSRF block and carries CORS header
+            # 2) Server-to-server use still works, but the browser receives no cross-origin grant.
             r_once = self.client.post(
                 "/api/models/qwen/once",
                 headers={"Origin": "https://mobile-client.example.org"},
@@ -706,10 +703,7 @@ class GenisiMediaVoiceMusicTests(unittest.TestCase):
             )
             self.assertEqual(r_once.status_code, 200, r_once.text)
             self.assertEqual(r_once.json()["text"], "مرحباً من بايثون مباشرة")
-            self.assertEqual(
-                r_once.headers.get("access-control-allow-origin"),
-                "https://mobile-client.example.org",
-            )
+            self.assertIsNone(r_once.headers.get("access-control-allow-origin"))
 
             # 3) Qwen SSE stream via Python
             r_stream = self.client.post(

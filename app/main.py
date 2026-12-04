@@ -73,14 +73,26 @@ app = FastAPI(title=APP_NAME, version="0.4.4-windows12-embedded-system-prompt", 
 _cors_origins_env = [o.strip() for o in os.getenv("CORS_ALLOW_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
+    # Same-origin is the safe default. If a separate frontend origin is needed,
+    # list it explicitly with CORS_ALLOW_ORIGINS rather than reflecting any site.
     allow_origins=_cors_origins_env,
-    allow_origin_regex=None if _cors_origins_env else os.getenv("CORS_ALLOW_ORIGIN_REGEX", r"^https?://.*"),
+    allow_origin_regex=os.getenv("CORS_ALLOW_ORIGIN_REGEX") or None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
     expose_headers=["Content-Type", "Content-Disposition", "X-Image-Mime", "X-Public-Url"],
 )
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.middleware("http")
+async def add_browser_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
+    return response
+
 
 class HistoryItem(BaseModel):
     role: Literal["user", "assistant"]
@@ -174,11 +186,30 @@ async def shutdown() -> None:
         _cleanup_task.cancel()
 
 
+@app.get("/classic", response_class=HTMLResponse)
+def classic_index() -> FileResponse:
+    """Keep the original feature-complete interface available during the Next.js rollout."""
+    legacy_entry = Path(__file__).resolve().parent.parent / "static" / "index.html"
+    return FileResponse(legacy_entry, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/_next/{asset_path:path}")
+def next_asset(asset_path: str) -> FileResponse:
+    """Serve the static assets produced by the Next.js App Router export."""
+    root = (Path(__file__).resolve().parent.parent / "web" / "build" / "_next").resolve()
+    target = (root / asset_path).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(404, "Asset not found")
+    return FileResponse(target, headers={"Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"})
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> FileResponse:
-    # Always fetch the current app shell after a deployment; stale HTML can
-    # otherwise keep old model menus and routes alive in the browser or a CDN.
-    return FileResponse("static/index.html", headers={"Cache-Control": "no-store"})
+    # Next.js App Router static export is the default. Keep the previous UI
+    # available at /classic so its advanced media and workspace tools remain usable.
+    next_entry = Path(__file__).resolve().parent.parent / "web" / "build" / "index.html"
+    entry = next_entry if next_entry.is_file() else Path("static/index.html")
+    return FileResponse(entry, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/api/health")
@@ -1526,6 +1557,21 @@ def _qwen_payload(payload: dict[str, Any]) -> tuple[list[Any], str]:
     data = payload.get("data")
     if not isinstance(data, list) or len(data) != 9:
         raise HTTPException(422, "الحقل data يجب أن يحتوي على 9 عناصر")
+    if not isinstance(data[0], str) or len(data[0]) > 32000:
+        raise HTTPException(422, "نص الطلب غير صالح أو تجاوز الحد المسموح")
+    history = data[4]
+    if not isinstance(history, list) or len(history) > 20:
+        raise HTTPException(422, "سجل المحادثة غير صالح أو تجاوز الحد المسموح")
+    for item in history:
+        if (not isinstance(item, dict) or item.get("role") not in {"user", "assistant"}
+                or not isinstance(item.get("content"), str) or len(item["content"]) > 12000):
+            raise HTTPException(422, "عنصر غير صالح في سجل المحادثة")
+    if not isinstance(data[5], str) or len(data[5]) > 65000:
+        raise HTTPException(422, "تعليمات النموذج غير صالحة أو تجاوزت الحد المسموح")
+    for index, low, high in ((6, 0.1, 2.0), (7, 0.05, 1.0), (8, 1, 100)):
+        value = data[index]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+            raise HTTPException(422, "إعدادات التوليد خارج النطاق المسموح")
     endpoint = str(payload.get("endpoint") or "chat_predict").strip().strip("/") or "chat_predict"
     if endpoint != "chat_predict":
         raise HTTPException(422, "المسار المدعوم هو chat_predict فقط")
@@ -1535,6 +1581,7 @@ def _qwen_payload(payload: dict[str, Any]) -> tuple[list[Any], str]:
 @app.post("/api/models/qwen/stream")
 async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...)) -> StreamingResponse:
     """Forward the requested Space's SSE and report incomplete upstream streams."""
+    _rate_limit("qwen-stream:" + _sha(_client_ip(request)), 24, 60)
     data, endpoint = _qwen_payload(payload)
 
     async def _sse_generator():
@@ -1594,6 +1641,7 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
 @app.post("/api/models/qwen/once")
 async def qwen_model_once(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """Collect a completed answer from the requested Space, never a partial answer."""
+    _rate_limit("qwen-once:" + _sha(_client_ip(request)), 24, 60)
     data, endpoint = _qwen_payload(payload)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
@@ -2455,6 +2503,7 @@ def _parse_ddg_html(raw_html: str) -> list[dict[str, str]]:
 @app.post("/api/tools/web-search")
 async def tool_web_search_python(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """Run web search directly from Python without browser CORS proxies."""
+    _rate_limit("web-search:" + _sha(_client_ip(request)), 20, 60)
     query = str(payload.get("query") or "").strip()[:400]
     if not query:
         raise HTTPException(422, "عبارة البحث مطلوبة")
@@ -2478,6 +2527,7 @@ async def tool_web_search_python(request: Request, payload: dict[str, Any] = Bod
 @app.post("/api/tools/read-url")
 async def tool_read_url_python(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """Fetch and extract readable text from a public URL directly via Python (SSRF-protected, zero proxies)."""
+    _rate_limit("read-url:" + _sha(_client_ip(request)), 20, 60)
     raw_url = str(payload.get("url") or "").strip()[:1000]
     safe_url = _validate_public_http_or_https_url(raw_url)
     try:
@@ -2508,3 +2558,13 @@ async def tool_read_url_python(request: Request, payload: dict[str, Any] = Body(
 
 # The secure router owns registration, login, logout, preferences, history and account health.
 app.include_router(genisi_auth_router)
+
+
+@app.get("/{asset_path:path}")
+def next_export_file(asset_path: str) -> FileResponse:
+    """Serve any auxiliary static-export file (for example route metadata or a favicon)."""
+    root = (Path(__file__).resolve().parent.parent / "web" / "build").resolve()
+    target = (root / asset_path).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(target, headers={"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})

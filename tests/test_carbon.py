@@ -122,7 +122,7 @@ class CarbonGatewayTests(unittest.TestCase):
             for payload in ({'text':'hi','image':'https://evil.test/a.png'}, {'text':'hi','image':'data:image/png;base64,SGVsbG8='}, {'text':'hi','history':[{'role':'system','content':'bad'}]}, {'text':''}):
                 self.assertEqual(self.client.post('/api/models/carbon/stream',json=payload).status_code,422)
         html=(Path(__file__).resolve().parents[1]/'static/index.html').read_text()
-        for item in ('/api/models/carbon/stream','/api/models/qwen/stream','بث مباشر · تحليل الصور'):
+        for item in ('/api/models/carbon/stream','/api/models/qwen/stream','Genisi 5 Aether','Genisi 5 Nexus'):
             self.assertIn(item,html)
         self.assertIn('no-store',self.client.get('/').headers.get('cache-control',''))
 

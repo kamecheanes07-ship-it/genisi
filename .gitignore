@@ -1,0 +1,12 @@
+# Python virtual environments / caches
+.venv/
+__pycache__/
+*.py[cod]
+
+# Next.js frontend dependencies and generated static export
+web/node_modules/
+web/.next/
+web/build/
+web/.turbo/
+web/AGENTS.md
+web/tsconfig.tsbuildinfo
