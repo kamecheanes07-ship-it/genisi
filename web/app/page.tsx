@@ -156,17 +156,22 @@ export default function Home() {
   useEffect(() => { if (threadRef.current) threadRef.current.scrollTop = threadRef.current.scrollHeight; }, [session.msgs, busy]);
   useEffect(() => {
     const viewport = window.visualViewport;
-    if (!viewport) return;
     const syncViewport = () => {
-      document.documentElement.style.setProperty('--visual-viewport-height', `${Math.round(viewport.height)}px`);
-      document.documentElement.style.setProperty('--visual-viewport-top', `${Math.round(viewport.offsetTop)}px`);
+      const height = viewport?.height ?? window.innerHeight;
+      const top = viewport?.offsetTop ?? 0;
+      document.documentElement.style.setProperty('--visual-viewport-height', `${Math.round(height)}px`);
+      document.documentElement.style.setProperty('--visual-viewport-top', `${Math.round(top)}px`);
     };
     syncViewport();
-    viewport.addEventListener('resize', syncViewport, { passive: true });
-    viewport.addEventListener('scroll', syncViewport, { passive: true });
+    window.addEventListener('resize', syncViewport, { passive: true });
+    window.addEventListener('orientationchange', syncViewport, { passive: true });
+    viewport?.addEventListener('resize', syncViewport, { passive: true });
+    viewport?.addEventListener('scroll', syncViewport, { passive: true });
     return () => {
-      viewport.removeEventListener('resize', syncViewport);
-      viewport.removeEventListener('scroll', syncViewport);
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+      viewport?.removeEventListener('resize', syncViewport);
+      viewport?.removeEventListener('scroll', syncViewport);
     };
   }, []);
   useEffect(() => { if (status) { const timer = setTimeout(() => setStatus(''), 5000); return () => clearTimeout(timer); } }, [status]);

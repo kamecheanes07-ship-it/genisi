@@ -23,7 +23,12 @@ assert(page.includes('locked-badge') && page.includes('aria-disabled={!model.ava
 assert(css.includes('.composer-dock{'));
 assert(css.includes('env(safe-area-inset-bottom'));
 assert(css.includes('var(--visual-viewport-height,100dvh)'));
+assert(css.includes('height:100vh;height:100dvh'));
+assert(css.includes('overflow-y:auto;overscroll-behavior:contain'));
+assert(css.includes('max-height:min(130px,18dvh)'));
 assert(page.includes('window.visualViewport'));
+assert(page.includes("window.addEventListener('orientationchange', syncViewport"));
+assert(page.includes('window.innerHeight'));
 assert(config.includes("nextConfig.output = 'export'"));
 assert(config.includes("source: '/api/:path*'"), 'dev API proxy should stay same-origin in the browser');
 console.log('Next.js chat, security, search, model-lock and mobile composer tests passed');
