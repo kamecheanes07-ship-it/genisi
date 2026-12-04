@@ -10,7 +10,7 @@ pinned: false
 
 # Genisi 4 Atlas — Next.js chat + secure FastAPI backend
 
-The default chat is an Arabic-first, responsive **Next.js App Router** interface. Docker statically exports the frontend and FastAPI serves it on the same origin as the existing API, so authentication cookies and CSRF continue to use the secure backend paths. The visual design keeps Genisi's dark identity, fixes the mobile composer around safe areas/virtual keyboards, sanitizes rendered Markdown, and connects web search through the backend. A real workspace-agent toggle is available only to the configured sandbox owner; it reports tool activity and remains locked for other accounts. The previous full-featured interface is preserved at `/classic`.
+The default homepage preserves Genisi's original full-featured interface and visual design, hosted at `/classic` inside a full-viewport Next.js frame. This keeps the original appearance while allowing the app to fill the available screen and adapt to mobile keyboards. The separate responsive Next.js chat remains available at `/next`; it sanitizes rendered Markdown, connects web search through the backend, and includes an owner-gated workspace-agent toggle. Docker statically exports the frontend and FastAPI serves it on the same origin as the API, preserving secure authentication cookies and CSRF paths.
 
 Genisi 4 Atlas remains the connected model and uses the public `Qwen/Qwen3.5-Omni-Offline-Demo` Space. **Genisi 5 Aether** (lightweight/fast) and **Genisi 5 Nexus** (the next giant model) appear in the picker as locked until their integrations are configured. The retired Carbon option is not selectable in either interface; legacy backend code remains only for compatibility with previous deployments.
 

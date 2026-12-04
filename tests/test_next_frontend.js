@@ -2,10 +2,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
-const page = fs.readFileSync(path.join(root, 'web/app/page.tsx'), 'utf8');
+const home = fs.readFileSync(path.join(root, 'web/app/page.tsx'), 'utf8');
+const page = fs.readFileSync(path.join(root, 'web/app/next/page.tsx'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'web/app/styles.css'), 'utf8');
 const config = fs.readFileSync(path.join(root, 'web/next.config.mjs'), 'utf8');
 
+assert(home.includes('src="/classic"'), 'the original interface remains the default homepage');
+assert(css.includes('.classic-home-frame{display:block;width:100%;height:100%;border:0'));
 assert(page.includes("name: 'Genisi 4 Atlas'"));
 assert(page.includes("name: 'Genisi 5 Aether'"));
 assert(page.includes("name: 'Genisi 5 Nexus'"));

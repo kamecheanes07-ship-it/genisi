@@ -15,3 +15,6 @@
 @media(max-height:700px){.workspace.is-home{justify-content:flex-start}.welcome-block{margin:auto 0;flex:0 0 auto}}
 @media(max-height:660px) and (max-width:700px){.workspace.is-home{padding-top:10px}.welcome-block{margin-block:auto}.welcome-block h1{margin:9px 0 4px;font-size:27px}.welcome-block p{font-size:10px}.suggestions{margin-top:13px}.suggestions button{min-height:34px}.composer textarea{min-height:32px}.auth-card{padding-top:15px}.auth-brand{margin-bottom:10px}.auth-intro h2{margin:5px 0;font-size:19px}.auth-tabs{margin:12px 0 10px}.auth-form{gap:8px}.challenge-box{padding:8px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+.classic-home{width:100%;height:100vh;height:100dvh;min-height:0;overflow:hidden;background:#060708}
+.classic-home-frame{display:block;width:100%;height:100%;border:0;background:#060708}

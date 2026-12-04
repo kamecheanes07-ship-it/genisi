@@ -205,8 +205,7 @@ def next_asset(asset_path: str) -> FileResponse:
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> FileResponse:
-    # Next.js App Router static export is the default. Keep the previous UI
-    # available at /classic so its advanced media and workspace tools remain usable.
+    # Next.js serves a full-viewport wrapper for the preserved original UI at /classic.
     next_entry = Path(__file__).resolve().parent.parent / "web" / "build" / "index.html"
     entry = next_entry if next_entry.is_file() else Path("static/index.html")
     return FileResponse(entry, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
@@ -2562,9 +2561,19 @@ app.include_router(genisi_auth_router)
 
 @app.get("/{asset_path:path}")
 def next_export_file(asset_path: str) -> FileResponse:
-    """Serve any auxiliary static-export file (for example route metadata or a favicon)."""
+    """Serve static-export files and extensionless Next.js routes safely."""
     root = (Path(__file__).resolve().parent.parent / "web" / "build").resolve()
     target = (root / asset_path).resolve()
-    if not target.is_relative_to(root) or not target.is_file():
+    if not target.is_relative_to(root):
+        raise HTTPException(404, "Not found")
+    if not target.is_file() and Path(asset_path).suffix == "":
+        route_html = (root / f"{asset_path}.html").resolve()
+        if route_html.is_relative_to(root) and route_html.is_file():
+            target = route_html
+        else:
+            route_index = (root / asset_path / "index.html").resolve()
+            if route_index.is_relative_to(root) and route_index.is_file():
+                target = route_index
+    if not target.is_file():
         raise HTTPException(404, "Not found")
     return FileResponse(target, headers={"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})

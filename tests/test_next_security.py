@@ -36,8 +36,15 @@ class QwenPayloadValidationTests(unittest.TestCase):
         legacy_shell = client.get("/classic")
         self.assertEqual(new_shell.status_code, 200)
         self.assertEqual(legacy_shell.status_code, 200)
-        self.assertIn("Genisi 4 Atlas", new_shell.text)
         self.assertIn("58.65.6-windows12-embedded-system-prompt", legacy_shell.text)
+        built_home = Path(__file__).resolve().parent.parent / "web" / "build" / "index.html"
+        if built_home.is_file():
+            self.assertIn('src="/classic"', new_shell.text)
+            next_chat = client.get("/next")
+            self.assertEqual(next_chat.status_code, 200)
+            self.assertIn("Genisi 4 Atlas", next_chat.text)
+        else:
+            self.assertIn("58.65.6-windows12-embedded-system-prompt", new_shell.text)
         self.assertEqual(new_shell.headers.get("x-content-type-options"), "nosniff")
 
 
