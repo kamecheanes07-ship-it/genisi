@@ -17,6 +17,7 @@ import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebChromeClient.FileChooserParams;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -105,7 +106,7 @@ public final class MainActivity extends Activity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WebView.enableSafeBrowsing(this, null);
+            settings.setSafeBrowsingEnabled(true);
         }
 
         CookieManager cookies = CookieManager.getInstance();
