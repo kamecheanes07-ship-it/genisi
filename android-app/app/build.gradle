@@ -1,0 +1,31 @@
+plugins {
+    id 'com.android.application'
+}
+
+def genisiBaseUrl = (project.findProperty('GENISI_BASE_URL') ?: 'https://anesnt2026-genisi-2.hf.space/').toString().trim()
+if (!genisiBaseUrl.startsWith('https://')) {
+    throw new GradleException('GENISI_BASE_URL must be an HTTPS URL.')
+}
+
+android {
+    namespace 'ai.genisi.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'ai.genisi.app'
+        minSdk 21
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        buildConfigField 'String', 'BASE_URL', "\"${genisiBaseUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

@@ -10,3 +10,8 @@ web/build/
 web/.turbo/
 web/AGENTS.md
 web/tsconfig.tsbuildinfo
+
+# Android Gradle build output and local SDK paths
+android-app/.gradle/
+android-app/**/build/
+android-app/local.properties
