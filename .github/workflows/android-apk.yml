@@ -38,7 +38,18 @@ jobs:
           gradle-version: '8.7'
 
       - name: Assemble installable APK
-        run: gradle --no-daemon --stacktrace -p android-app :app:assembleDebug
+        shell: bash
+        run: |
+          set +e
+          gradle --no-daemon --console=plain --stacktrace -p android-app :app:assembleDebug > "$RUNNER_TEMP/gradle-build.log" 2>&1
+          build_status=$?
+          if [ "$build_status" -ne 0 ]; then
+            echo '### Gradle build failure details' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 100 "$RUNNER_TEMP/gradle-build.log" >> "$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/gradle-build.log"
+            exit "$build_status"
+          fi
+          cat "$RUNNER_TEMP/gradle-build.log"
 
       - name: Publish APK artifact
         uses: actions/upload-artifact@v4
