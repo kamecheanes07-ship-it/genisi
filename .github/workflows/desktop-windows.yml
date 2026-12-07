@@ -34,7 +34,17 @@ jobs:
         run: npm test --prefix desktop-app
 
       - name: Build installer and portable EXE
-        run: npm run dist:win --prefix desktop-app
+        shell: pwsh
+        run: |
+          npm run dist:win --prefix desktop-app *> "$env:RUNNER_TEMP\desktop-build.log"
+          $buildStatus = $LASTEXITCODE
+          if ($buildStatus -ne 0) {
+            "### Windows packaging failure details" | Add-Content $env:GITHUB_STEP_SUMMARY
+            Get-Content "$env:RUNNER_TEMP\desktop-build.log" -Tail 100 | Add-Content $env:GITHUB_STEP_SUMMARY
+            Get-Content "$env:RUNNER_TEMP\desktop-build.log"
+            exit $buildStatus
+          }
+          Get-Content "$env:RUNNER_TEMP\desktop-build.log"
 
       - name: Publish Windows EXE artifacts
         uses: actions/upload-artifact@v4
