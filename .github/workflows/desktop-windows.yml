@@ -1,0 +1,45 @@
+name: Build Genisi Ai Desktop for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - arena/342b40df-genisi
+    paths:
+      - 'desktop-app/**'
+      - '.github/workflows/desktop-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Package Windows app
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop-app/package-lock.json
+
+      - name: Install desktop dependencies
+        run: npm ci --prefix desktop-app
+
+      - name: Run tests
+        run: npm test --prefix desktop-app
+
+      - name: Build installer and portable EXE
+        run: npm run dist:win --prefix desktop-app
+
+      - name: Publish Windows EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Genisi-Ai-Windows
+          path: desktop-app/release/*.exe
+          if-no-files-found: error
+          retention-days: 30

@@ -15,3 +15,8 @@ web/tsconfig.tsbuildinfo
 android-app/.gradle/
 android-app/**/build/
 android-app/local.properties
+
+# Electron desktop app build output and downloaded dependencies
+desktop-app/node_modules/
+desktop-app/release/
+desktop-app/dist/
