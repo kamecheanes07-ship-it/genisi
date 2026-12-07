@@ -41,7 +41,7 @@ jobs:
           build_status=$?
           if [ "$build_status" -ne 0 ]; then
             tail -n 100 "$RUNNER_TEMP/desktop-build.log" >> "$GITHUB_STEP_SUMMARY"
-            failure_text=$(tail -n 18 "$RUNNER_TEMP/desktop-build.log" | tr '\n' ' ' | sed 's/%25/%25/g; s/%0D/%0D/g; s/%0A/%0A/g')
+            failure_text=$(tail -n 18 "$RUNNER_TEMP/desktop-build.log" | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
             echo "::error title=Windows packaging failed::$failure_text"
             cat "$RUNNER_TEMP/desktop-build.log"
             exit "$build_status"
