@@ -36,6 +36,7 @@ jobs:
       - name: Build installer and portable EXE
         shell: bash
         run: |
+          set +e
           npm run dist:win --prefix desktop-app > "$RUNNER_TEMP/desktop-build.log" 2>&1
           build_status=$?
           if [ "$build_status" -ne 0 ]; then
