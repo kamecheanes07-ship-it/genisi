@@ -26,7 +26,19 @@ function setWorkspace(workspace) {
 }
 async function openWorkspace() {
   if (!hasBridge) return showToast('اختيار المجلد المحلي متاح داخل تطبيق Windows.', true);
-  try { const result = await window.genisi.openWorkspace(); if (result) { setWorkspace(result); showToast(`تم فتح ${result.name} محلياً`); } }
+  if (state.dirty && !confirm('هناك تغييرات غير محفوظة. هل تريد متابعة اختيار مجلد آخر؟')) return;
+  try {
+    const result = await window.genisi.openWorkspace();
+    if (result) {
+      if (state.workspace?.path !== result.path) {
+        state.activeFile = ''; state.attachedPath = ''; state.dirty = false; state.originalText = '';
+        $('#editor-content .welcome').classList.remove('hidden'); $('#code-editor-wrap').classList.add('hidden');
+        $('#tab-name').textContent = 'ابدأ من هنا'; $('#dirty-dot').classList.remove('visible');
+        $('#attach-file').innerHTML = '<span>＋</span> إرفاق الملف المفتوح'; $('#context-count').textContent = '0 ملف';
+      }
+      setWorkspace(result); showToast(`تم فتح ${result.name} محلياً`);
+    }
+  }
   catch (error) { showToast(error.message || 'تعذر فتح المجلد', true); }
 }
 async function refreshTree() {
