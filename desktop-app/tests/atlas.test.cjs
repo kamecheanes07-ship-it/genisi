@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const prompts = require('../atlas-prompts.json');
 
 test('Atlas desktop prompt bundle matches the active Genisi.web.app prompt source', () => {
-  const webPrompt = fs.readFileSync(path.join(__dirname, '../../static/index.html'));
+  const webPrompt = fs.readFileSync(path.join(__dirname, '../../static/index.html'), 'utf8').replace(/\r\n/g, '\n');
   assert.equal(crypto.createHash('sha256').update(webPrompt).digest('hex'), prompts.sourceSha256);
   assert.match(prompts.atlasCore, /GENISI 4 ATLAS — UNIFIED FLAGSHIP INTELLIGENCE SYSTEM/);
   assert.match(prompts.thinkProtocol, /REASONING PROTOCOL/);
