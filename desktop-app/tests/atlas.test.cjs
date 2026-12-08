@@ -16,11 +16,12 @@ test('Atlas desktop prompt bundle matches the active Genisi.web.app prompt sourc
   assert.ok(prompts.mediaPromptRefiners.image_gen && prompts.mediaPromptRefiners.video_gen);
 });
 
-test('the configured default Atlas API is the Genisi Atlas Hugging Face Space', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
-  assert.match(main, /provider: 'genisi-atlas'/);
-  assert.match(main, /https:\/\/anesnt2026-genisi-2\.hf\.space/);
-  assert.match(main, /api\/models\/qwen\/once/);
-  assert.match(main, /api\/models\/image\/generate/);
-  assert.match(main, /api\/models\/video\/submit/);
+test('Genisi AI launches the regular Genisi web app as its packaged entry point', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../web-main.cjs'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8'));
+  assert.equal(pkg.main, 'web-main.cjs');
+  assert.match(main, /https:\/\/genisi\.web\.app\//);
+  assert.match(main, /window\.loadURL\(APP_URL\)/);
+  assert.match(main, /nodeIntegration: false/);
+  assert.match(main, /contextIsolation: true/);
 });

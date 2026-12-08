@@ -2,7 +2,7 @@
   "name": "genisi-ai-desktop",
   "version": "0.1.0",
   "description": "Genisi AI local-first coding workbench",
-  "main": "main.cjs",
+  "main": "web-main.cjs",
   "private": true,
   "author": "Genisi Ai",
   "license": "MIT",
@@ -10,7 +10,7 @@
     "start": "electron .",
     "dist:win": "electron-builder --win nsis portable",
     "dist:dir": "electron-builder --dir",
-    "test": "node --check main.cjs && node --check preload.cjs && node --check renderer.js && node --check integration.js && node --test tests/*.test.cjs"
+    "test": "node --check web-main.cjs && node --check main.cjs && node --check preload.cjs && node --check renderer.js && node --check integration.js && node --test tests/*.test.cjs"
   },
   "devDependencies": {
     "electron": "^45.6.1",
@@ -20,7 +20,7 @@
     "appId": "ai.genisi.desktop",
     "productName": "Genisi Ai",
     "directories": { "output": "release" },
-    "files": ["main.cjs", "preload.cjs", "index.html", "design.html", "integration.js", "styles.css", "renderer.js", "safety.cjs", "auth.cjs", "atlas-prompts.json", "assets/**/*", "package.json"],
+    "files": ["web-main.cjs", "assets/**/*", "package.json"],
     "win": { "target": ["nsis", "portable"], "icon": "assets/genisi-icon.png" },
     "nsis": {
       "oneClick": false,
