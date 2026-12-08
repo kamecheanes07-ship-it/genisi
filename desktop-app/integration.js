@@ -6,7 +6,7 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
-  const state = { workspace: null, files: [], currentFile: '', attachedFile: '', original: '', sessions: [], activeSession: '', provider: null, busy: false };
+  const state = { workspace: null, files: [], currentFile: '', attachedFile: '', original: '', sessions: [], activeSession: '', provider: null, busy: false, mediaResults: new Map() };
   const toast = (text) => {
     const box = $('#app-toast');
     if (!box) return;
@@ -49,12 +49,26 @@
     bubble.textContent = message.text || '';
     article.append(who, bubble); return article;
   }
+  function mediaResultNode(result) {
+    const card = document.createElement('article'); card.className = 'my-4 max-w-2xl rounded-2xl border border-slate-200 bg-white p-3 shadow-sm';
+    const caption = document.createElement('p'); caption.className = 'mb-2 text-xs text-slate-600'; caption.textContent = result.type === 'video' ? 'الفيديو الناتج' : 'الصورة الناتجة';
+    const asset = result.type === 'video' ? document.createElement('video') : document.createElement('img');
+    asset.src = result.url; asset.className = 'max-h-[60vh] w-full rounded-xl object-contain';
+    if (result.type === 'video') { asset.controls = true; asset.preload = 'metadata'; }
+    else { asset.alt = 'الصورة التي أنشأها Genisi'; asset.loading = 'lazy'; }
+    const link = document.createElement('a'); link.href = result.url; link.download = result.type === 'video' ? 'genisi-video.mp4' : `genisi-image.${result.mime === 'image/jpeg' ? 'jpg' : result.mime === 'image/webp' ? 'webp' : 'png'}`;
+    link.className = 'mt-2 inline-flex rounded-full bg-blue-600 px-4 py-2 text-sm text-white'; link.textContent = 'تنزيل النتيجة';
+    card.append(caption, asset, link); return card;
+  }
   function renderSession() {
     const session = currentSession();
     if (!session) return;
     const home = $('#chat-view-home'), thread = $('#chat-view-thread'), input = $('#chat-input');
     home?.classList.add('hidden'); thread?.classList.remove('hidden');
-    const container = $('#chat-messages-container'); container?.replaceChildren(...session.messages.map(messageNode));
+    const container = $('#chat-messages-container');
+    const nodes = session.messages.map(messageNode);
+    const media = state.mediaResults.get(session.id); if (media) nodes.push(mediaResultNode(media));
+    container?.replaceChildren(...nodes);
     if (thread) thread.scrollTop = thread.scrollHeight;
     if (input) input.placeholder = 'اكتب رسالتك إلى Genisi';
     paintHistory();
@@ -242,10 +256,12 @@
     if ($('#genisi-settings-overlay')) { $('#genisi-settings-overlay').classList.remove('hidden'); return; }
     const overlay = document.createElement('div'); overlay.id = 'genisi-settings-overlay';
     overlay.className = 'fixed inset-0 z-[100] bg-black/50 flex items-center justify-center p-4';
-    overlay.innerHTML = `<section class="w-full max-w-xl max-h-[90vh] overflow-auto bg-white text-gray-900 rounded-2xl shadow-2xl p-5" role="dialog" aria-modal="true" aria-label="إعدادات Genisi"><header class="flex justify-between items-start"><div><div class="text-xs text-purple-700 font-semibold">GENISI · SETTINGS</div><h2 class="text-xl mt-1 font-medium">المزود والنماذج</h2><p class="text-sm text-gray-500 mt-1">اختر مزوداً محلياً أو خارجياً. لا تشارك كلمة مرور ChatGPT.</p></div><button id="genisi-settings-close" class="p-2 rounded-full hover:bg-gray-100" aria-label="إغلاق">✕</button></header><label class="block text-sm mt-4">نوع المزود<select id="genisi-provider" class="block w-full mt-1 border rounded-lg p-2"><option value="ollama">Ollama محلي</option><option value="lmstudio">LM Studio / vLLM</option><option value="openai-compatible">OpenAI متوافق</option><option value="openai-api">OpenAI API</option></select></label><label class="block text-sm mt-3">عنوان API<input id="genisi-url" dir="ltr" class="block w-full mt-1 border rounded-lg p-2" /></label><label class="block text-sm mt-3">معرّف النموذج<input id="genisi-model" dir="ltr" class="block w-full mt-1 border rounded-lg p-2" /></label><label class="block text-sm mt-3">مفتاح API<input id="genisi-key" type="password" autocomplete="new-password" class="block w-full mt-1 border rounded-lg p-2" placeholder="اتركه فارغاً للإبقاء على المفتاح الحالي" /></label><div class="flex flex-wrap gap-2 mt-4"><button id="genisi-save-provider" class="px-4 py-2 rounded-full bg-blue-600 text-white">حفظ المزود</button><button id="genisi-connect-chatgpt" class="px-4 py-2 rounded-full bg-gray-100">ربط ChatGPT رسمياً</button></div><div id="genisi-chatgpt-plan-row" class="hidden mt-3"><label class="block text-sm">نموذج الخطة<select id="genisi-chatgpt-model" class="block w-full mt-1 border rounded-lg p-2"></select></label><div class="flex gap-2 mt-2"><button id="genisi-use-chatgpt" class="px-4 py-2 rounded-full bg-emerald-700 text-white">استخدام الخطة لهذا التطبيق</button><button id="genisi-disconnect-chatgpt" class="px-4 py-2 rounded-full bg-gray-100">فصل الحساب</button></div></div><details class="mt-5 border rounded-xl p-3"><summary class="cursor-pointer font-medium">مكتبة نماذج Hugging Face</summary><p class="text-xs text-gray-600 mt-2">الروابط تفتح الصفحات الرسمية أو المجتمعية في المتصفح؛ التنزيل والتشغيل يحتاجان runtime متوافقاً.</p><div class="grid gap-2 mt-3 text-sm"><button data-model-url="https://huggingface.co/spaces/AnesNT2026/Genisi-2" class="text-left text-blue-700">Genisi 4 Atlas · خدمة Space على الإنترنت ↗</button><button data-model-url="https://huggingface.co/AnesNT2026/Genisi-Codex-Open" class="text-left text-blue-700">Genisi Codex Open · أوزان رسمية BF16 ↗</button><button data-model-url="https://huggingface.co/mradermacher/Genisi-Codex-Open-GGUF" class="text-left text-amber-700">Codex GGUF · إصدار مجتمعي غير رسمي ↗</button><button data-model-url="https://huggingface.co/AnesNT2026/Genisi-5-Aether" class="text-left text-blue-700">Genisi 5 Aether · نحو 19.3 GB ↗</button><button data-model-url="https://huggingface.co/AnesNT2026/Genisi-5-Nexus" class="text-left text-blue-700">Genisi 5 Nexus · حزمة تقارب 1.56 TB ↗</button><button data-model-url="https://huggingface.co/AnesNT2026/Genisi-Art-3" class="text-left text-blue-700">Genisi Art 3 · نموذج توليد صور ↗</button></div></details><p id="genisi-settings-message" class="text-sm mt-3 text-red-700"></p></section>`;
+    overlay.innerHTML = `<section class="w-full max-w-xl max-h-[90vh] overflow-auto bg-white text-gray-900 rounded-2xl shadow-2xl p-5" role="dialog" aria-modal="true" aria-label="إعدادات Genisi"><header class="flex justify-between items-start"><div><div class="text-xs text-purple-700 font-semibold">GENISI · SETTINGS</div><h2 class="text-xl mt-1 font-medium">المزود والنماذج</h2><p class="text-sm text-gray-500 mt-1">Genisi 4 Atlas عبر مساحة Hugging Face هو الافتراضي. أرسل إليه ما تكتبه ومرفقاته النصية؛ لا تشارك أسراراً.</p></div><button id="genisi-settings-close" class="p-2 rounded-full hover:bg-gray-100" aria-label="إغلاق">✕</button></header><label class="block text-sm mt-4">نوع المزود<select id="genisi-provider" class="block w-full mt-1 border rounded-lg p-2"><option value="genisi-atlas">Genisi 4 Atlas · مساحة Qwen (افتراضي)</option><option value="ollama">Ollama محلي</option><option value="lmstudio">LM Studio / vLLM</option><option value="openai-compatible">OpenAI متوافق</option><option value="openai-api">OpenAI API</option></select></label><label class="block text-sm mt-3">عنوان API<input id="genisi-url" dir="ltr" class="block w-full mt-1 border rounded-lg p-2" /></label><label class="block text-sm mt-3">معرّف النموذج<input id="genisi-model" dir="ltr" class="block w-full mt-1 border rounded-lg p-2" /></label><label class="block text-sm mt-3">مفتاح API<input id="genisi-key" type="password" autocomplete="new-password" class="block w-full mt-1 border rounded-lg p-2" placeholder="اتركه فارغاً للإبقاء على المفتاح الحالي" /></label><div class="flex flex-wrap gap-2 mt-4"><button id="genisi-save-provider" class="px-4 py-2 rounded-full bg-blue-600 text-white">حفظ المزود</button><button id="genisi-connect-chatgpt" class="px-4 py-2 rounded-full bg-gray-100">ربط ChatGPT رسمياً</button></div><div id="genisi-chatgpt-plan-row" class="hidden mt-3"><label class="block text-sm">نموذج الخطة<select id="genisi-chatgpt-model" class="block w-full mt-1 border rounded-lg p-2"></select></label><div class="flex gap-2 mt-2"><button id="genisi-use-chatgpt" class="px-4 py-2 rounded-full bg-emerald-700 text-white">استخدام الخطة لهذا التطبيق</button><button id="genisi-disconnect-chatgpt" class="px-4 py-2 rounded-full bg-gray-100">فصل الحساب</button></div></div><details class="mt-5 border rounded-xl p-3"><summary class="cursor-pointer font-medium">مكتبة نماذج Hugging Face</summary><p class="text-xs text-gray-600 mt-2">الروابط تفتح الصفحات الرسمية أو المجتمعية في المتصفح؛ التنزيل والتشغيل يحتاجان runtime متوافقاً.</p><div class="grid gap-2 mt-3 text-sm"><button data-model-url="https://huggingface.co/spaces/AnesNT2026/Genisi-2" class="text-left text-blue-700">Genisi 4 Atlas · خدمة Space على الإنترنت ↗</button><button data-model-url="https://huggingface.co/AnesNT2026/Genisi-Codex-Open" class="text-left text-blue-700">Genisi Codex Open · أوزان رسمية BF16 ↗</button><button data-model-url="https://huggingface.co/mradermacher/Genisi-Codex-Open-GGUF" class="text-left text-amber-700">Codex GGUF · إصدار مجتمعي غير رسمي ↗</button><button data-model-url="https://huggingface.co/AnesNT2026/Genisi-5-Aether" class="text-left text-blue-700">Genisi 5 Aether · نحو 19.3 GB ↗</button><button data-model-url="https://huggingface.co/AnesNT2026/Genisi-5-Nexus" class="text-left text-blue-700">Genisi 5 Nexus · حزمة تقارب 1.56 TB ↗</button><button data-model-url="https://huggingface.co/AnesNT2026/Genisi-Art-3" class="text-left text-blue-700">Genisi Art 3 · نموذج توليد صور ↗</button></div></details><p id="genisi-settings-message" class="text-sm mt-3 text-red-700"></p></section>`;
     document.body.append(overlay);
     const provider = state.provider || {};
-    $('#genisi-provider').value = provider.provider === 'chatgpt-plan' ? provider.lastProvider || 'ollama' : provider.provider || 'ollama'; $('#genisi-url').value = provider.baseUrl || 'http://127.0.0.1:11434/v1'; $('#genisi-model').value = provider.localModel || provider.model || 'qwen2.5-coder:7b';
+    $('#genisi-provider').value = provider.provider === 'chatgpt-plan' ? provider.lastProvider || 'openai-compatible' : provider.provider || 'genisi-atlas'; $('#genisi-url').value = provider.provider === 'genisi-atlas' ? (provider.atlasApiBase || provider.baseUrl || 'https://anesnt2026-genisi-2.hf.space') : (provider.baseUrl || 'http://127.0.0.1:11434/v1'); $('#genisi-model').value = provider.provider === 'genisi-atlas' ? 'Genisi 4 Atlas (ثابت)' : (provider.localModel || provider.model || 'qwen2.5-coder:7b');
+    const updateProviderFields = () => { const atlas = $('#genisi-provider').value === 'genisi-atlas'; $('#genisi-model').disabled = atlas; $('#genisi-key').disabled = atlas; $('#genisi-url').placeholder = atlas ? 'https://anesnt2026-genisi-2.hf.space' : 'رابط API للمزود'; if (atlas) { $('#genisi-url').value = provider.atlasApiBase || 'https://anesnt2026-genisi-2.hf.space'; $('#genisi-model').value = 'Genisi 4 Atlas (ثابت)'; } else if (provider.provider === 'genisi-atlas') { $('#genisi-url').value = provider.baseUrl || 'http://127.0.0.1:11434/v1'; $('#genisi-model').value = provider.localModel || 'qwen2.5-coder:7b'; } };
+    $('#genisi-provider').addEventListener('change', updateProviderFields); updateProviderFields();
     $('#genisi-settings-close').addEventListener('click', () => overlay.remove());
     overlay.addEventListener('click', (event) => { if (event.target === overlay) overlay.remove(); });
     const showPlanModels = async () => {
@@ -288,7 +304,66 @@
       box.replaceChildren(...results.map((result) => { const button = document.createElement('button'); button.className = 'block w-full text-left p-2 rounded hover:bg-[#2a2d2e]'; button.textContent = `${result.path}:${result.line} · ${result.preview}`; button.addEventListener('click', () => openFile(result.path)); return button; }));
     } catch (error) { box.textContent = error.message; }
   }, true);
+  function addMediaControls() {
+    const bar = $('#chat-bottom-bar'); if (!bar || $('#genisi-media-actions')) return;
+    const row = document.createElement('div'); row.id = 'genisi-media-actions'; row.className = 'flex justify-center gap-2 px-3 pb-2';
+    for (const [kind, label] of [['image', 'إنشاء صورة'], ['video', 'إنشاء فيديو']]) {
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'rounded-full border border-slate-300 bg-white/80 px-4 py-2 text-xs text-slate-700 shadow-sm hover:bg-blue-50';
+      button.textContent = label; button.addEventListener('click', () => openMediaDialog(kind)); row.append(button);
+    }
+    const form = $('#chat-input-form'); if (form) bar.insertBefore(row, form); else bar.append(row);
+  }
+  function openMediaDialog(kind) {
+    $('#genisi-media-overlay')?.remove();
+    const video = kind === 'video';
+    const overlay = document.createElement('div'); overlay.id = 'genisi-media-overlay'; overlay.className = 'fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4';
+    overlay.innerHTML = `<section class="w-full max-w-xl rounded-2xl bg-white p-5 text-slate-900 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="genisi-media-title"><header class="mb-4 flex items-start justify-between gap-4"><div><h2 id="genisi-media-title" class="text-lg font-semibold">${video ? 'إنشاء فيديو' : 'إنشاء صورة'}</h2><p class="mt-1 text-xs text-slate-500">سيحسّن Atlas الوصف بالإنجليزية ثم يرسله إلى خدمة التوليد.</p></div><button type="button" data-media-close class="rounded-full p-2 hover:bg-slate-100" aria-label="إغلاق">✕</button></header><label class="block text-sm">وصف النتيجة<textarea id="genisi-media-prompt" maxlength="1500" rows="5" class="mt-1 w-full resize-y rounded-xl border border-slate-300 p-3" placeholder="صف الصورة أو مشهد الفيديو بالتفصيل"></textarea></label>${video ? '<div class="mt-3 flex flex-wrap items-center gap-4"><label class="text-sm">النسبة<select id="genisi-media-ratio" class="ml-2 rounded-lg border p-2"><option>auto</option><option>16:9</option><option>9:16</option><option>1:1</option></select></label><label class="flex items-center gap-2 text-sm"><input id="genisi-media-sound" type="checkbox" checked> تضمين صوت</label></div>' : ''}<p id="genisi-media-status" class="mt-3 min-h-6 text-sm text-slate-600" aria-live="polite"></p><footer class="mt-3 flex justify-end gap-2"><button type="button" data-media-close class="rounded-full px-4 py-2 text-sm hover:bg-slate-100">إلغاء</button><button id="genisi-media-start" type="button" class="rounded-full bg-blue-600 px-5 py-2 text-sm text-white disabled:opacity-50">${video ? 'إنشاء الفيديو' : 'إنشاء الصورة'}</button></footer></section>`;
+    document.body.append(overlay);
+    overlay.querySelectorAll('[data-media-close]').forEach((button) => button.addEventListener('click', () => overlay.remove()));
+    overlay.addEventListener('click', (event) => { if (event.target === overlay) overlay.remove(); });
+    const promptInput = $('#genisi-media-prompt'); promptInput?.focus();
+    $('#genisi-media-start').addEventListener('click', async () => {
+      const button = $('#genisi-media-start'), status = $('#genisi-media-status');
+      let prompt = String(promptInput?.value || '').trim();
+      if (!prompt) { status.textContent = 'اكتب وصفاً قبل البدء.'; promptInput?.focus(); return; }
+      button.disabled = true;
+      const ratio = video ? $('#genisi-media-ratio')?.value || 'auto' : 'auto';
+      const sound = video ? Boolean($('#genisi-media-sound')?.checked) : true;
+      status.textContent = 'يحسّن Atlas الوصف…';
+      try {
+        try { prompt = await bridge.refineMediaPrompt({ kind: video ? 'video_gen' : 'image_gen', prompt, ratio, sound }); }
+        catch (error) { status.textContent = `تعذر تحسين الوصف؛ سيُرسل النص الأصلي. ${error.message || ''}`; await new Promise((resolve) => setTimeout(resolve, 500)); }
+        if (video) {
+          status.textContent = 'أُرسلت المهمة. جارٍ انتظار حالة الخدمة…';
+          const task = await bridge.submitVideo({ prompt, ratio, sound });
+          const deadline = Date.now() + 10 * 60 * 1000;
+          let completed = false;
+          while (Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+            const result = await bridge.getVideoStatus({ taskId: task.task_id });
+            const current = String(result.status || '').toLowerCase();
+            if (['succeeded', 'success', 'completed', 'ready'].includes(current)) { completed = true; break; }
+            if (['failed', 'error', 'cancelled'].includes(current) || result.ok === false) throw new Error(result.message || 'فشل توليد الفيديو.');
+            status.textContent = `الفيديو قيد التوليد${result.step ? ` · ${result.step}` : ''}…`;
+          }
+          if (!completed) throw new Error('انتهت مهلة انتظار الفيديو؛ قد تبقى المهمة في الخدمة.');
+          status.textContent = 'اكتمل التوليد. جارٍ تنزيل النتيجة…';
+          const file = await bridge.getVideoFile({ taskId: task.task_id });
+          const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(file.data), (char) => char.charCodeAt(0))], { type: file.mime || 'video/mp4' }));
+          state.mediaResults.set(ensureSession().id, { type: 'video', url, prompt, mime: file.mime || 'video/mp4' });
+        } else {
+          status.textContent = 'جارٍ توليد الصورة…';
+          const result = await bridge.generateImage({ prompt, model: 'DALL-E' });
+          const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(result.data), (char) => char.charCodeAt(0))], { type: result.mime || 'image/png' }));
+          state.mediaResults.set(ensureSession().id, { type: 'image', url, prompt, mime: result.mime || 'image/png' });
+        }
+        const session = ensureSession(); session.messages.push({ role: 'assistant', text: video ? 'اكتمل إنشاء الفيديو.' : 'اكتمل إنشاء الصورة.' });
+        renderSession(); persist(); overlay.remove(); toast(video ? 'اكتمل إنشاء الفيديو.' : 'اكتمل إنشاء الصورة.');
+      } catch (error) { status.textContent = error.message || 'تعذر إكمال التوليد.'; button.disabled = false; }
+    });
+  }
   async function init() {
+    addMediaControls();
     await renderProvider();
     paintHistory();
     try { state.workspace = await bridge.getWorkspace(); if (state.workspace) await refreshWorkspace(); } catch {}

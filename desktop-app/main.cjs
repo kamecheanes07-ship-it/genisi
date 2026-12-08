@@ -9,12 +9,59 @@ const { isInside, normalizeProviderBaseUrl, completionEndpoint, isAllowedModelPa
 const { randomToken, createPkce, safeEqual, verifyOidcToken } = require('./auth.cjs');
 const http = require('node:http');
 const { randomUUID } = require('node:crypto');
+const atlasPrompts = require('./atlas-prompts.json');
 
 const APP_ORIGIN = 'app://genisi';
+const DEFAULT_ATLAS_API = 'https://anesnt2026-genisi-2.hf.space';
 let mainWindow;
 let workspaceRoot = '';
 let configFile = '';
-let prefs = { provider: 'ollama', lastProvider: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5-coder:7b', chatgptModel: '', encryptedKey: '', encryptedKeyBaseUrl: '', chatgptEncrypted: '', chatgptHostId: '' };
+let prefs = { provider: 'genisi-atlas', lastProvider: 'genisi-atlas', baseUrl: 'http://127.0.0.1:11434/v1', atlasApiBase: DEFAULT_ATLAS_API, model: 'qwen2.5-coder:7b', chatgptModel: '', encryptedKey: '', encryptedKeyBaseUrl: '', chatgptEncrypted: '', chatgptHostId: '' };
+
+function cleanAtlasApiBase(value) {
+  let url;
+  try { url = new URL(String(value || DEFAULT_ATLAS_API).trim()); } catch { throw new Error('رابط خدمة Atlas غير صالح.'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || !url.hostname.toLowerCase().endsWith('.hf.space')) {
+    throw new Error('خدمة Atlas يجب أن تكون على نطاق HTTPS موثوق من Hugging Face Spaces.');
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '');
+  return url.toString().replace(/\/$/, '');
+}
+
+function classifyAtlasTask(text) {
+  const value = String(text || '').toLowerCase().normalize('NFKC').replace(/[\u064b-\u065f\u0670\u0640]/g, '');
+  if (/(\b(code|coding|program|programming|debug|javascript|typescript|python|html|css|sql|api|function|script|compiler|bug)\b|برمج|كود|شفرة|شيفرة|بايثون|جافاسكربت|دالة|سكريبت|خطأ في الكود)/u.test(value)) return 'code';
+  if (/(\b(poem|poetry|story|fiction|novel|lyrics|creative writing|write a scene)\b|قصيدة|شعر|قصة|رواية|خيال|كلمات أغنية)/u.test(value)) return 'creative';
+  if (/(\b(health|medical|medicine|symptom|diagnosis|legal|lawyer|lawsuit|tax|investment|invest|stock|debt|loan|suicide|self-harm|dangerous)\b|صحة|طبي|دواء|أعراض|تشخيص|قانون|محام|ضريبة|استثمار|سهم|دين|قرض|انتحار|إيذاء النفس|سلامة)/u.test(value)) return 'sensitive';
+  if (/(\b(physics|chemistry|engineering|thermodynamics|velocity|acceleration|force|molecule|chemical|circuit|voltage)\b|فيزياء|كيمياء|هندسة|سرعة|تسارع|قوة|جزيء|دائرة كهربائية|جهد كهربائي)/u.test(value)) return 'science';
+  if (/(\b(calculate|equation|solve|integral|derivative|probability|fraction|geometry|algebra|percentage|how many)\b|احسب|معادلة|حل المعادلة|تكامل|مشتقة|احتمال|كسر|هندسة رياضية|جبر|نسبة مئوية)/u.test(value) || /[0-9٠-٩]+\s*[+−*/=^×÷]/u.test(value)) return 'math';
+  if (/(\b(analyze|analyse|compare|evaluate|review|summarize|reasoning|pros and cons|trade-offs)\b|حلل|قارن|قيّم|راجع|لخص|استدلال|إيجابيات وسلبيات)/u.test(value)) return 'analysis';
+  return 'general';
+}
+
+function atlasSampling(profile) {
+  return ({ math: [0.1, 0.7, 20], code: [0.2, 0.8, 20], science: [0.2, 0.8, 20], sensitive: [0.3, 0.8, 20], analysis: [0.4, 0.8, 20], creative: [0.9, 0.95, 50], general: [0.7, 0.8, 20] })[profile] || [0.7, 0.8, 20];
+}
+
+function atlasSystemPrompt(profile = 'general') {
+  const now = new Intl.DateTimeFormat('ar-u-nu-latn', { dateStyle: 'full', timeStyle: 'short', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' }).format(new Date());
+  return [atlasPrompts.atlasCore, atlasPrompts.thinkProtocol, atlasPrompts.playbooks[profile] || atlasPrompts.playbooks.general,
+    atlasPrompts.outputQualityGuard, `[LIVE CONTEXT] Current date and time: ${now}. Verify time-sensitive facts with available tools; do not invent live results.`,
+    'DESKTOP CAPABILITY BOUNDARY: You do not have shell, file-system write, browser, Office-export, or hidden tool access. Never emit tool or genfile calls and never claim to have executed an action. The user can explicitly request image or video generation with the visible media controls; do not claim media was generated unless that control returns a result.'
+  ].join('\n\n');
+}
+async function atlasApi(pathname, options = {}) {
+  const base = cleanAtlasApiBase(prefs.atlasApiBase);
+  const url = new URL(pathname, `${base}/`);
+  if (url.origin !== new URL(base).origin || !url.pathname.startsWith('/api/models/')) throw new Error('مسار خدمة Atlas غير مسموح.');
+  const response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(options.timeout || 180000) });
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    let message = ''; try { const parsed = JSON.parse(body); message = parsed.detail || parsed.message || parsed.error || ''; } catch {}
+    throw new Error(message || `خدمة Genisi أعادت HTTP ${response.status}.`);
+  }
+  return response;
+}
 
 async function safeWorkspacePath(inputPath, mustExist = false) {
   if (!workspaceRoot || typeof inputPath !== 'string' || !inputPath.trim()) throw new Error('افتح مجلداً أولاً.');
@@ -48,6 +95,10 @@ async function loadPrefs() {
     configFile = path.join(app.getPath('userData'), 'desktop-settings.json');
     const loaded = JSON.parse(await fs.readFile(configFile, 'utf8'));
     prefs = { ...prefs, ...loaded };
+    if (loaded.provider === 'ollama' && loaded.baseUrl === 'http://127.0.0.1:11434/v1' && loaded.model === 'qwen2.5-coder:7b') {
+      prefs.provider = 'genisi-atlas';
+      prefs.lastProvider = 'genisi-atlas';
+    }
     workspaceRoot = typeof prefs.workspaceRoot === 'string' ? prefs.workspaceRoot : '';
   } catch { /* first launch */ }
 }
@@ -65,9 +116,10 @@ function readChatGPTAccount() {
 function providerState() {
   const account = readChatGPTAccount();
   return {
-    provider: prefs.provider, lastProvider: prefs.lastProvider || 'ollama',
-    baseUrl: prefs.baseUrl, model: prefs.provider === 'chatgpt-plan' ? prefs.chatgptModel : prefs.model,
-    localModel: prefs.model, hasApiKey: Boolean(prefs.encryptedKey && prefs.encryptedKeyBaseUrl === prefs.baseUrl),
+    provider: prefs.provider, lastProvider: prefs.lastProvider || 'genisi-atlas',
+    baseUrl: prefs.provider === 'genisi-atlas' ? prefs.atlasApiBase : prefs.baseUrl,
+    model: prefs.provider === 'chatgpt-plan' ? prefs.chatgptModel : prefs.provider === 'genisi-atlas' ? 'Genisi 4 Atlas' : prefs.model,
+    localModel: prefs.model, atlasApiBase: prefs.atlasApiBase || DEFAULT_ATLAS_API, hasApiKey: Boolean(prefs.encryptedKey && prefs.encryptedKeyBaseUrl === prefs.baseUrl),
     secureStorageAvailable: secureStorageAvailable(),
     chatgpt: account ? { connected: true, email: account.email, scopes: account.scopes } : { connected: false }
   };
@@ -390,7 +442,9 @@ register('chatgpt:use-plan', async (model) => {
   if (!account || !account.scopes?.includes('chatgpt.tokens.use.direct')) throw new Error('يجب ربط حساب ChatGPT والموافقة على استخدام الخطة أولاً.');
   const selected = String(model || '').trim();
   if (!/^[A-Za-z0-9._/-]{1,180}$/.test(selected)) throw new Error('معرّف نموذج ChatGPT غير صالح.');
-  prefs.chatgptModel = selected; prefs.provider = 'chatgpt-plan'; await savePrefs();
+  prefs.chatgptModel = selected;
+  if (prefs.provider !== 'chatgpt-plan') prefs.lastProvider = prefs.provider;
+  prefs.provider = 'chatgpt-plan'; await savePrefs();
   return providerState();
 });
 register('chatgpt:models', async () => {
@@ -419,10 +473,16 @@ register('chatgpt:disconnect', async () => {
 });
 
 register('provider:save', async ({ provider, baseUrl, model, apiKey, clearApiKey }) => {
+  const providerId = String(provider || 'genisi-atlas').slice(0, 40);
+  if (providerId === 'genisi-atlas') {
+    prefs.atlasApiBase = cleanAtlasApiBase(baseUrl || DEFAULT_ATLAS_API);
+    prefs.provider = providerId; prefs.lastProvider = providerId;
+    await savePrefs();
+    return providerState();
+  }
   const cleanUrl = normalizeProviderBaseUrl(baseUrl);
   const key = String(apiKey ?? '');
   if (key && !secureStorageAvailable()) throw new Error('التخزين الآمن غير متاح على هذا النظام؛ لم يتم حفظ المفتاح.');
-  const providerId = String(provider || 'openai-compatible').slice(0, 40);
   if (!['ollama', 'lmstudio', 'openai-compatible', 'openai-api'].includes(providerId)) throw new Error('نوع المزود غير مدعوم.');
   prefs.provider = providerId; prefs.lastProvider = providerId;
   if (clearApiKey === true) { prefs.encryptedKey = ''; prefs.encryptedKeyBaseUrl = ''; }
@@ -444,6 +504,19 @@ register('provider:chat', async ({ messages }) => {
     if (!message || !['system', 'user', 'assistant'].includes(message.role) || typeof message.content !== 'string') throw new Error('تنسيق الرسائل غير صالح.');
     return { role: message.role, content: message.content.slice(0, 16000) };
   });
+  if (prefs.provider === 'genisi-atlas') {
+    const conversation = safeMessages.filter((item) => item.role !== 'system').slice(-20).map((item) => ({ role: item.role, content: item.content.slice(0, 12000) }));
+    const latest = [...conversation].reverse().find((item) => item.role === 'user');
+    if (!latest) throw new Error('أرسل رسالة للمحادثة أولاً.');
+    const history = conversation.slice(0, conversation.lastIndexOf(latest)).filter((item) => item.role !== 'system');
+    const profile = classifyAtlasTask(latest.content);
+    const [temperature, topP, topK] = atlasSampling(profile);
+    const payload = { endpoint: 'chat_predict', data: [latest.content.slice(0, 32000), null, null, null, history, atlasSystemPrompt(profile), temperature, topP, topK] };
+    const response = await atlasApi('/api/models/qwen/once', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), timeout: 180000 });
+    const result = await response.json().catch(() => ({}));
+    if (typeof result.text !== 'string' || !result.text.trim()) throw new Error('لم تُرجع خدمة Genisi 4 Atlas إجابة نصية.');
+    return result.text;
+  }
   if (prefs.provider === 'chatgpt-plan') return chatWithChatGPTPlan(safeMessages);
   if (!prefs.baseUrl || !prefs.model) throw new Error('اضبط مزود النموذج أولاً من الإعدادات.');
   const endpoint = completionEndpoint(prefs.baseUrl);
@@ -461,6 +534,55 @@ register('provider:chat', async ({ messages }) => {
   const content = parsed?.choices?.[0]?.message?.content;
   if (typeof content !== 'string') throw new Error('لم يرجع المزود نص إجابة متوافقاً.');
   return content;
+});
+
+register('media:refine-prompt', async ({ kind, prompt, ratio, sound }) => {
+  const type = ['image_gen', 'video_gen'].includes(kind) ? kind : '';
+  const draft = String(prompt || '').trim();
+  if (!type || !draft || draft.length > 4000) throw new Error('طلب تحسين وصف الوسائط غير صالح.');
+  const user = `USER ORIGINAL REQUEST (any language):\n${draft.slice(0, 1500)}\n\nDRAFT PROMPT FROM ASSISTANT:\n${draft.slice(0, 2500)}${type === 'video_gen' ? `\nSOUND: ${sound === false ? 'false' : 'true'}\nASPECT RATIO: ${['auto', '1:1', '16:9', '9:16'].includes(ratio) ? ratio : 'auto'}` : ''}\n\nOutput ONLY the final English prompt text.`;
+  const response = await atlasApi('/api/models/qwen/once', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: 'chat_predict', data: [user, null, null, null, [], atlasPrompts.mediaPromptRefiners[type], 0.4, 0.8, 32] }), timeout: 150000 });
+  const result = await response.json().catch(() => ({}));
+  if (typeof result.text !== 'string' || !result.text.trim()) throw new Error('لم يكتمل تحسين وصف الوسائط.');
+  return result.text.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '').trim().slice(0, type === 'video_gen' ? 950 : 1800);
+});
+
+register('media:image-generate', async ({ prompt, model }) => {
+  const text = String(prompt || '').trim();
+  if (!text || text.length > 1800) throw new Error('اكتب وصفاً للصورة لا يتجاوز 1800 حرف.');
+  const response = await atlasApi('/api/models/image/generate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: text, model: String(model || 'DALL-E').slice(0, 60) }), timeout: 180000 });
+  const mime = (response.headers.get('content-type') || '').split(';')[0].toLowerCase();
+  if (!mime.startsWith('image/')) throw new Error('خدمة الصور لم تُرجع ملف صورة صالحاً.');
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (!bytes.length || bytes.length > 20 * 1024 * 1024) throw new Error('حجم الصورة الناتجة غير صالح أو يتجاوز 20MB.');
+  return { mime, data: bytes.toString('base64') };
+});
+
+register('media:video-submit', async ({ prompt, ratio, sound }) => {
+  const text = String(prompt || '').trim();
+  if (!text || text.length > 1200) throw new Error('اكتب وصفاً للفيديو لا يتجاوز 1200 حرف.');
+  const response = await atlasApi('/api/models/video/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: text, ratio: ['auto', '1:1', '16:9', '9:16'].includes(ratio) ? ratio : 'auto', sound: sound !== false }), timeout: 30000 });
+  const task = await response.json().catch(() => ({}));
+  if (!task.task_id) throw new Error(task.message || 'لم تُنشأ مهمة الفيديو.');
+  return task;
+});
+
+register('media:video-status', async ({ taskId }) => {
+  const id = String(taskId || '').trim();
+  if (!/^vid_[A-Za-z0-9_-]{1,60}$/.test(id)) throw new Error('معرّف مهمة الفيديو غير صالح.');
+  const response = await atlasApi('/api/models/video/status', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ task_id: id }), timeout: 30000 });
+  return response.json();
+});
+
+register('media:video-file', async ({ taskId }) => {
+  const id = String(taskId || '').trim();
+  if (!/^vid_[A-Za-z0-9_-]{1,60}$/.test(id)) throw new Error('معرّف مهمة الفيديو غير صالح.');
+  const response = await atlasApi(`/api/models/video/file/${encodeURIComponent(id)}`, { method: 'GET', timeout: 90000 });
+  const mime = (response.headers.get('content-type') || 'video/mp4').split(';')[0].toLowerCase();
+  if (!mime.startsWith('video/')) throw new Error('الخدمة لم تُرجع ملف فيديو صالحاً.');
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (!bytes.length || bytes.length > 100 * 1024 * 1024) throw new Error('حجم الفيديو الناتج غير صالح أو يتجاوز 100MB.');
+  return { mime, data: bytes.toString('base64') };
 });
 
 register('terminal:run', async ({ command }) => {

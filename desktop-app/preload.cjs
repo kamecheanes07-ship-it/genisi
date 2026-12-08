@@ -16,5 +16,10 @@ contextBridge.exposeInMainWorld('genisi', Object.freeze({
   saveProvider: (settings) => ipcRenderer.invoke('provider:save', settings),
   openModelPage: (url) => ipcRenderer.invoke('models:open-page', url),
   chat: (payload) => ipcRenderer.invoke('provider:chat', payload),
+  refineMediaPrompt: (payload) => ipcRenderer.invoke('media:refine-prompt', payload),
+  generateImage: (payload) => ipcRenderer.invoke('media:image-generate', payload),
+  submitVideo: (payload) => ipcRenderer.invoke('media:video-submit', payload),
+  getVideoStatus: (payload) => ipcRenderer.invoke('media:video-status', payload),
+  getVideoFile: (payload) => ipcRenderer.invoke('media:video-file', payload),
   runCommand: (command) => ipcRenderer.invoke('terminal:run', { command })
 }));

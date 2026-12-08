@@ -1,0 +1,26 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const prompts = require('../atlas-prompts.json');
+
+test('Atlas desktop prompt bundle matches the active Genisi.web.app prompt source', () => {
+  const webPrompt = fs.readFileSync(path.join(__dirname, '../../static/index.html'));
+  assert.equal(crypto.createHash('sha256').update(webPrompt).digest('hex'), prompts.sourceSha256);
+  assert.match(prompts.atlasCore, /GENISI 4 ATLAS — UNIFIED FLAGSHIP INTELLIGENCE SYSTEM/);
+  assert.match(prompts.thinkProtocol, /REASONING PROTOCOL/);
+  assert.ok(prompts.playbooks.general);
+  assert.ok(prompts.outputQualityGuard.length > 3000);
+  assert.ok(prompts.filePrompt.includes('OFFICE FILE CREATION'));
+  assert.ok(prompts.mediaPromptRefiners.image_gen && prompts.mediaPromptRefiners.video_gen);
+});
+
+test('the configured default Atlas API is the Genisi Atlas Hugging Face Space', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
+  assert.match(main, /provider: 'genisi-atlas'/);
+  assert.match(main, /https:\/\/anesnt2026-genisi-2\.hf\.space/);
+  assert.match(main, /api\/models\/qwen\/once/);
+  assert.match(main, /api\/models\/image\/generate/);
+  assert.match(main, /api\/models\/video\/submit/);
+});
