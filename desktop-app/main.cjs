@@ -5,7 +5,7 @@ const path = require('node:path');
 const { exec } = require('node:child_process');
 const { promisify } = require('node:util');
 const execAsync = promisify(exec);
-const { isInside, normalizeProviderBaseUrl, completionEndpoint } = require('./safety.cjs');
+const { isInside, normalizeProviderBaseUrl, completionEndpoint, isAllowedModelPage } = require('./safety.cjs');
 const { randomToken, createPkce, safeEqual, verifyOidcToken } = require('./auth.cjs');
 const http = require('node:http');
 const { randomUUID } = require('node:crypto');
@@ -214,7 +214,7 @@ async function chatWithChatGPTPlan(messages) {
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1500, height: 960, minWidth: 1000, minHeight: 680,
-    backgroundColor: '#0b0d12', title: 'Genisi Ai',
+    backgroundColor: '#1e1e1e', title: 'Genisi Ai',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -226,7 +226,13 @@ function createWindow() {
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith(`${APP_ORIGIN}/`)) event.preventDefault();
   });
-  mainWindow.loadURL(`${APP_ORIGIN}/index.html`);
+  mainWindow.webContents.on('did-finish-load', async () => {
+    try {
+      const integration = await fs.readFile(path.join(__dirname, 'integration.js'), 'utf8');
+      await mainWindow.webContents.executeJavaScript(integration);
+    } catch (error) { console.error('Genisi UI integration failed:', error); }
+  });
+  mainWindow.loadURL(`${APP_ORIGIN}/design.html`);
 }
 
 app.whenReady().then(async () => {
@@ -272,6 +278,19 @@ register('workspace:open', async () => {
 });
 
 register('workspace:current', () => workspaceRoot ? ({ path: workspaceRoot, name: path.basename(workspaceRoot) }) : null);
+
+register('workspace:choose-file', async () => {
+  if (!workspaceRoot) throw new Error('افتح مجلداً أولاً.');
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'اختر ملفاً من مساحة العمل', defaultPath: workspaceRoot, properties: ['openFile']
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  const selected = await fs.realpath(result.filePaths[0]);
+  if (!isInside(workspaceRoot, selected)) throw new Error('اختر ملفاً داخل مجلد المشروع المفتوح فقط.');
+  const stat = await fs.stat(selected);
+  if (!stat.isFile() || stat.size > 1_500_000) throw new Error('الملف غير نصي أو أكبر من 1.5 ميغابايت.');
+  return path.relative(workspaceRoot, selected).split(path.sep).join('/');
+});
 
 register('workspace:tree', async () => {
   if (!workspaceRoot) return [];
@@ -356,6 +375,12 @@ register('workspace:search', async ({ query }) => {
   })();
   await walk(nodes);
   return matches;
+});
+
+register('models:open-page', async (rawUrl) => {
+  if (!isAllowedModelPage(rawUrl)) throw new Error('يُسمح بفتح صفحات Hugging Face المدرجة فقط.');
+  await shell.openExternal(rawUrl);
+  return true;
 });
 
 register('provider:get', () => providerState());

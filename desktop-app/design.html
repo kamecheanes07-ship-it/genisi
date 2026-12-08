@@ -1,0 +1,1904 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemini · Agent · Code — Unified Workspace</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(156, 163, 175, 0.35); border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(156, 163, 175, 0.55); }
+
+    .workspace-interface {
+      display: none;
+      width: 100%;
+      height: 100vh;
+      overflow: hidden;
+    }
+    @keyframes interfaceEnter {
+      0% { opacity: 0; transform: scale(0.988) translateY(6px); filter: blur(3px); }
+      100% { opacity: 1; transform: scale(1) translateY(0); filter: blur(0); }
+    }
+    @keyframes purpleBluePulse {
+      0%, 100% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+    }
+    .workspace-interface.active {
+      display: flex;
+      animation: interfaceEnter 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .agent-purple-sky-bg {
+      background:
+        radial-gradient(circle at 22% 25%, rgba(168, 85, 247, 0.24), transparent 52%),
+        radial-gradient(circle at 78% 72%, rgba(59, 130, 246, 0.24), transparent 55%),
+        linear-gradient(160deg, #f5ebff 0%, #e9d8fd 45%, #dbeafe 100%);
+      background-size: 140% 140%;
+      animation: purpleBluePulse 10s ease-in-out infinite;
+    }
+
+    /* ================= CHAT INTERFACE STYLES ================= */
+    .gemini-sky-bg {
+      background: linear-gradient(180deg, #eaf2fd 0%, #d8e8fc 52%, #bdd8f8 100%);
+    }
+    .gemini-dark .gemini-sky-bg {
+      background: linear-gradient(180deg, #131b2e 0%, #16223b 55%, #1a2a4a 100%);
+    }
+    .gemini-dark {
+      background-color: #131314 !important;
+      color: #e3e3e3 !important;
+    }
+    .gemini-dark .chat-sidebar-el {
+      background-color: #1e1f20 !important;
+      border-color: #2d2e30 !important;
+      color: #e3e3e3 !important;
+    }
+    .gemini-dark .chat-white-bg {
+      background-color: #131314 !important;
+      color: #e3e3e3 !important;
+    }
+    .gemini-dark .chat-pill-input {
+      background-color: #1e1f20 !important;
+      border-color: #333537 !important;
+      color: #e3e3e3 !important;
+    }
+    .gemini-dark .chat-card-surface {
+      background-color: #1e1f20 !important;
+      border-color: #333537 !important;
+      color: #e3e3e3 !important;
+    }
+    .gemini-dark .chat-nav-active {
+      background-color: #2d2f31 !important;
+    }
+    .gemini-dark .chat-nav-hover:hover {
+      background-color: #282a2c !important;
+    }
+    .gemini-dark .user-bubble-el {
+      background-color: #282a2c !important;
+      color: #e3e3e3 !important;
+    }
+
+    @keyframes pulse-dot {
+      0%, 80%, 100% { transform: scale(0.6); opacity: 0.35; }
+      40% { transform: scale(1); opacity: 1; }
+    }
+    .typing-dot {
+      animation: pulse-dot 1.2s infinite ease-in-out;
+    }
+    .typing-dot:nth-child(2) { animation-delay: 0.2s; }
+    .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+
+    /* ================= AGENT INTERFACE STYLES ================= */
+    .agent-serif {
+      font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
+    }
+    .agent-dot-grid {
+      background-image: radial-gradient(rgba(15, 23, 42, 0.055) 1px, transparent 1px);
+      background-size: 22px 22px;
+    }
+    @keyframes spin-slow {
+      to { transform: rotate(360deg); }
+    }
+    .spin-slow {
+      animation: spin-slow 1.4s linear infinite;
+    }
+
+    /* ================= CODE (VS CODE) INTERFACE STYLES ================= */
+    .vscode-font {
+      font-family: 'Segoe UI', 'Inter', -apple-system, sans-serif;
+    }
+    .code-mono {
+      font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace;
+    }
+    .syn-kw { color: #569cd6; }
+    .syn-ctrl { color: #c586c0; }
+    .syn-type { color: #4ec9b0; }
+    .syn-str { color: #ce9178; }
+    .syn-fn { color: #dcdcaa; }
+    .syn-ann { color: #dcdcaa; }
+    .syn-num { color: #b5cea8; }
+    .syn-cmt { color: #6a9955; }
+    .syn-tag { color: #569cd6; }
+    .syn-attr { color: #9cdcfe; }
+
+    /* VS Code Theme variants */
+    .vsc-theme-monokai #code-editor-area,
+    .vsc-theme-monokai #code-minimap { background-color: #272822 !important; }
+    .vsc-theme-github #code-editor-area,
+    .vsc-theme-github #code-minimap { background-color: #0d1117 !important; }
+    .vsc-theme-onedark #code-editor-area,
+    .vsc-theme-onedark #code-minimap { background-color: #282c34 !important; }
+
+    #app-toast {
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+  </style>
+</head>
+<body class="bg-white text-gray-900 select-none">
+
+  <!-- =================================================================== -->
+  <!-- INTERFACE 1: GEMINI CHAT (Completely Independent UI)                -->
+  <!-- =================================================================== -->
+  <div id="interface-chat" class="workspace-interface active relative bg-white text-[#1f1f1f]">
+
+    <div id="chat-mobile-backdrop" class="hidden fixed inset-0 bg-black/30 z-30 md:hidden"></div>
+
+    <!-- Left Sidebar -->
+    <aside id="chat-sidebar" class="chat-sidebar-el fixed md:relative z-40 h-full w-[280px] shrink-0 bg-[#f8f9fa] border-r border-gray-200/80 flex flex-col transition-all duration-200 -translate-x-full md:translate-x-0">
+      <div class="px-4 pt-3.5 pb-2 flex items-center justify-between">
+        <span class="text-[20px] font-medium tracking-tight">Gemini</span>
+        <div class="flex items-center gap-1">
+          <button id="chat-search-btn" title="Rechercher" class="p-2 rounded-full hover:bg-gray-200/70 transition-colors">
+            <i data-lucide="search" class="w-4 h-4"></i>
+          </button>
+          <button id="chat-sidebar-close-btn" title="Réduire le menu" class="p-2 rounded-full hover:bg-gray-200/70 transition-colors">
+            <i data-lucide="panel-left" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+
+      <div id="chat-search-box" class="hidden px-3 pb-2">
+        <input id="chat-search-input" type="text" placeholder="Rechercher une discussion..." class="w-full px-3 py-1.5 text-sm rounded-full bg-white border border-gray-300 focus:outline-none focus:border-blue-500 text-gray-800" />
+      </div>
+
+      <div class="flex-1 overflow-y-auto px-2.5 py-1 space-y-4">
+        <nav class="space-y-0.5 text-[14px]">
+          <button data-chat-nav="home" class="chat-nav-btn chat-nav-active w-full flex items-center gap-3 px-3 py-2.5 rounded-full bg-[#e9eef6] font-medium text-left transition-colors">
+            <i data-lucide="square-pen" class="w-4 h-4 shrink-0"></i>
+            <span>Nouvelle discussion</span>
+          </button>
+          <button data-chat-nav="library" class="chat-nav-btn chat-nav-hover w-full flex items-center gap-3 px-3 py-2.5 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+            <i data-lucide="layout-grid" class="w-4 h-4 shrink-0"></i>
+            <span>Bibliothèque</span>
+          </button>
+          <button data-chat-nav="images" class="chat-nav-btn chat-nav-hover w-full flex items-center gap-3 px-3 py-2.5 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+            <i data-lucide="image" class="w-4 h-4 shrink-0"></i>
+            <span>Images</span>
+          </button>
+          <button data-chat-nav="scheduled" class="chat-nav-btn chat-nav-hover w-full flex items-center gap-3 px-3 py-2.5 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+            <i data-lucide="clock" class="w-4 h-4 shrink-0"></i>
+            <span>Programmé</span>
+          </button>
+          <button data-chat-nav="students" class="chat-nav-btn chat-nav-hover w-full flex items-center gap-3 px-3 py-2.5 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+            <i data-lucide="graduation-cap" class="w-4 h-4 shrink-0"></i>
+            <span>Étudiants</span>
+          </button>
+          <button id="chat-nav-more-btn" class="chat-nav-hover w-full flex items-center gap-3 px-3 py-2.5 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+            <i data-lucide="more-horizontal" class="w-4 h-4 shrink-0"></i>
+            <span>Plus</span>
+          </button>
+        </nav>
+
+        <div>
+          <div class="px-3 mb-1.5 text-[12px] font-medium text-gray-500">Notebooks</div>
+          <div id="chat-notebooks-list" class="space-y-0.5 text-[14px]">
+            <button id="chat-add-notebook-btn" class="chat-nav-hover w-full flex items-center gap-3 px-3 py-2 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+              <i data-lucide="plus" class="w-4 h-4 shrink-0"></i>
+              <span>Nouveau notebook</span>
+            </button>
+            <button data-notebook="دراسة اسلامية فصل اول" class="chat-notebook-item chat-nav-hover w-full flex items-center gap-3 px-3 py-2 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+              <i data-lucide="book-open" class="w-4 h-4 shrink-0 text-gray-600"></i>
+              <span class="truncate" dir="rtl">دراسة اسلامية فصل اول</span>
+            </button>
+            <button data-notebook="AnesNT" class="chat-notebook-item chat-nav-hover w-full flex items-center gap-3 px-3 py-2 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+              <i data-lucide="book-open" class="w-4 h-4 shrink-0 text-gray-600"></i>
+              <span class="truncate">AnesNT</span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="px-3 mb-1.5 flex items-center justify-between text-[12px] font-medium text-gray-500">
+            <span>Toutes</span>
+            <i data-lucide="list-filter" class="w-3.5 h-3.5"></i>
+          </div>
+          <div id="chat-history-list" class="space-y-0.5 text-[13.5px]"></div>
+        </div>
+      </div>
+
+      <div class="p-3 border-t border-gray-200/70 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-full bg-[#b5174b] text-white flex items-center justify-center text-sm font-medium shrink-0">a</div>
+          <button id="chat-upgrade-sidebar-btn" class="px-3 py-1.5 rounded-full bg-[#c2e7ff] text-[#001d35] text-xs font-medium truncate hover:brightness-95 transition">
+            Forfait supéri...
+          </button>
+        </div>
+        <button id="chat-settings-btn" title="Paramètres" class="p-2 rounded-full hover:bg-gray-200/70 transition-colors shrink-0">
+          <i data-lucide="settings" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Chat Area -->
+    <main id="chat-main-area" class="flex-1 flex flex-col h-full min-w-0 relative gemini-sky-bg transition-colors">
+      <header id="chat-top-header" class="h-14 px-4 flex items-center justify-between shrink-0 z-10">
+        <div class="flex items-center gap-2">
+          <button id="chat-sidebar-open-btn" title="Menu" class="p-2 rounded-full hover:bg-black/5 transition-colors md:hidden">
+            <i data-lucide="menu" class="w-5 h-5"></i>
+          </button>
+          <button id="chat-sidebar-desktop-toggle" title="Afficher le menu" class="hidden p-2 rounded-full hover:bg-black/5 transition-colors">
+            <i data-lucide="menu" class="w-5 h-5"></i>
+          </button>
+          <div class="relative">
+            <button id="chat-model-btn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-black/5 text-[16px] font-medium transition-colors">
+              <span>Gemini</span>
+              <span id="chat-model-label" class="text-gray-500 font-normal">Auto</span>
+              <i data-lucide="chevron-down" class="w-4 h-4 text-gray-500"></i>
+            </button>
+            <div id="chat-model-menu" class="hidden absolute left-0 mt-1 w-56 rounded-2xl bg-white shadow-lg border border-gray-200 py-1.5 z-50 text-gray-800">
+              <button data-model="Auto" class="chat-model-opt w-full px-4 py-2 text-left text-sm hover:bg-gray-100 flex items-center justify-between">
+                <div><div class="font-medium">Auto</div><div class="text-xs text-gray-500">Équilibré et rapide</div></div>
+                <i data-lucide="check" class="w-4 h-4 text-blue-600"></i>
+              </button>
+              <button data-model="2.5 Flash" class="chat-model-opt w-full px-4 py-2 text-left text-sm hover:bg-gray-100 flex items-center justify-between">
+                <div><div class="font-medium">2.5 Flash</div><div class="text-xs text-gray-500">Réponses instantanées</div></div>
+              </button>
+              <button data-model="2.5 Pro" class="chat-model-opt w-full px-4 py-2 text-left text-sm hover:bg-gray-100 flex items-center justify-between">
+                <div><div class="font-medium">2.5 Pro</div><div class="text-xs text-gray-500">Raisonnement avancé</div></div>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <button id="chat-temp-btn" title="Discussion temporaire" class="p-2 rounded-full hover:bg-black/5 transition-colors">
+            <i data-lucide="message-square-dashed" class="w-4 h-4"></i>
+          </button>
+          <button id="chat-upgrade-top-btn" class="hidden sm:inline-flex items-center px-3.5 py-1.5 rounded-full bg-[#c2e7ff] text-[#001d35] text-xs font-medium hover:brightness-95 transition">
+            Forfait supérieur
+          </button>
+          <div class="w-8 h-8 rounded-full bg-[#b5174b] text-white flex items-center justify-center text-sm font-medium">a</div>
+        </div>
+      </header>
+
+      <section id="chat-view-home" class="flex-1 flex flex-col items-center justify-center px-4 pb-6">
+        <div class="flex flex-col items-center text-center max-w-xl">
+          <svg class="w-9 h-9 mb-3" viewBox="0 0 28 28" fill="none">
+            <path d="M14 2C14.6 8.8 19.2 13.4 26 14C19.2 14.6 14.6 19.2 14 26C13.4 19.2 8.8 14.6 2 14C8.8 13.4 13.4 8.8 14 2Z" fill="url(#geminiGrad)"/>
+            <defs>
+              <linearGradient id="geminiGrad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#4285F4"/>
+                <stop offset="35%" stop-color="#9B72CB"/>
+                <stop offset="70%" stop-color="#EA4335"/>
+                <stop offset="100%" stop-color="#FBBC04"/>
+              </linearGradient>
+            </defs>
+          </svg>
+          <h1 class="text-[28px] sm:text-[32px] font-normal tracking-tight">Comment ça va, anes ?</h1>
+        </div>
+      </section>
+
+      <section id="chat-view-thread" class="hidden flex-1 overflow-y-auto px-4 sm:px-8 py-4 chat-white-bg">
+        <div id="chat-messages-container" class="max-w-3xl mx-auto space-y-6 pb-8"></div>
+      </section>
+
+      <section id="chat-view-library" class="hidden flex-1 overflow-y-auto px-4 sm:px-10 py-6 chat-white-bg">
+        <div class="max-w-4xl mx-auto space-y-8">
+          <h2 class="text-xl font-medium text-center">Bibliothèque</h2>
+          <div>
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="text-[15px] font-medium">Documents</h3>
+              <button id="chat-lib-more-btn" class="p-1.5 rounded-full hover:bg-gray-100"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+            </div>
+            <div class="space-y-3">
+              <div class="chat-card-surface flex items-center gap-4 p-4 rounded-2xl bg-[#f4f6f9] hover:bg-[#ebeff5] transition cursor-pointer">
+                <div class="w-9 h-9 rounded-lg bg-white border border-gray-200 flex items-center justify-center text-[10px] font-bold text-gray-700 shrink-0">PDF</div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-[15px] font-medium truncate" dir="rtl">مطوية الندوة العلمية - نحو مقاربة شاملة للحد من الإدمان والسيدا</div>
+                  <div class="text-xs text-gray-500 mt-0.5">29 nov. 2026, 17:59</div>
+                </div>
+              </div>
+              <div class="chat-card-surface flex items-center gap-4 p-4 rounded-2xl bg-[#f4f6f9] hover:bg-[#ebeff5] transition cursor-pointer">
+                <div class="w-9 h-9 rounded-lg bg-white border border-gray-200 flex items-center justify-center text-[10px] font-bold text-gray-700 shrink-0">PDF</div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-[15px] font-medium truncate" dir="rtl">مطوية الندوة العلمية - نحو مقاربة شاملة للحد من الإدمان والسيدا</div>
+                  <div class="text-xs text-gray-500 mt-0.5">29 nov. 2026, 17:59</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div>
+            <h3 class="text-[15px] font-medium mb-3">Contenus multimédias</h3>
+            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+              <div class="aspect-[3/4] rounded-xl border border-amber-200 bg-gradient-to-b from-amber-50 to-white p-3 flex flex-col justify-between text-center shadow-sm">
+                <div class="text-[10px] text-amber-800 font-semibold">المؤسسة العمومية للصحة الجوارية - باتنة</div>
+                <div class="text-lg font-bold text-slate-800">دعوة</div>
+                <div class="text-[9px] bg-slate-800 text-white rounded px-1.5 py-1">ندوة علمية تكوينية</div>
+              </div>
+              <div class="aspect-[3/4] rounded-xl border border-blue-200 bg-gradient-to-b from-sky-50 to-white p-3 flex flex-col justify-between text-center shadow-sm">
+                <div class="text-[10px] text-sky-700 font-semibold">اليوم العالمي</div>
+                <div class="text-sm font-bold text-sky-900">معاً ضد السيدا والمخدرات</div>
+                <div class="text-[9px] bg-sky-700 text-white rounded px-1.5 py-1">برنامج شامل</div>
+              </div>
+              <div class="aspect-[3/4] rounded-xl border border-emerald-200 bg-gradient-to-b from-emerald-50 to-white p-3 flex flex-col justify-between text-center shadow-sm">
+                <div class="text-[10px] text-emerald-700 font-semibold">حملة توعوية</div>
+                <div class="text-sm font-bold text-emerald-900">نحو مجتمع سليم</div>
+                <div class="text-[9px] bg-emerald-700 text-white rounded px-1.5 py-1">29 نوفمبر 2026</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="chat-view-images" class="hidden flex-1 overflow-y-auto px-4 sm:px-8 py-6">
+        <div class="max-w-5xl mx-auto">
+          <div class="text-center mb-6">
+            <div class="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-amber-100 text-amber-600 mb-2">
+              <i data-lucide="sparkles" class="w-5 h-5"></i>
+            </div>
+            <h2 class="text-[22px] font-medium">Essayez un modèle ou décrivez une idée dans le chat</h2>
+            <p class="text-sm text-gray-500 mt-1">Créez avec Nano Banana</p>
+          </div>
+          <div id="nano-banana-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 pb-4"></div>
+        </div>
+      </section>
+
+      <section id="chat-view-settings" class="hidden flex-1 overflow-y-auto px-4 sm:px-10 py-6 chat-white-bg">
+        <div class="max-w-3xl mx-auto space-y-6">
+          <div class="flex items-center gap-3">
+            <button id="chat-settings-back-btn" class="p-2 rounded-full hover:bg-gray-100 transition">
+              <i data-lucide="arrow-left" class="w-5 h-5"></i>
+            </button>
+            <h2 class="text-xl font-medium flex-1 text-center pr-9">Paramètres</h2>
+          </div>
+
+          <div class="chat-card-surface rounded-2xl border border-gray-200 divide-y divide-gray-200/70 overflow-hidden bg-white">
+            <button class="chat-setting-row w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50/70 transition text-left" data-msg="Gestion du compte">
+              <span class="flex items-center gap-4"><i data-lucide="user-cog" class="w-5 h-5 text-gray-600"></i><span class="text-[15px]">Gérer le compte</span></span>
+              <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400"></i>
+            </button>
+            <button class="chat-setting-row w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50/70 transition text-left" data-msg="Limites d'utilisation">
+              <span class="flex items-center gap-4"><i data-lucide="clock" class="w-5 h-5 text-gray-600"></i><span class="text-[15px]">Limites d'utilisation</span></span>
+              <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400"></i>
+            </button>
+          </div>
+
+          <div>
+            <div class="px-2 mb-2 text-xs font-medium text-gray-500">Préférences</div>
+            <div class="chat-card-surface rounded-2xl border border-gray-200 divide-y divide-gray-200/70 overflow-hidden bg-white">
+              <button class="chat-setting-row w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50/70 transition text-left" data-msg="Notifications configurées">
+                <span class="flex items-center gap-4"><i data-lucide="bell" class="w-5 h-5 text-gray-600"></i><span class="text-[15px]">Notifications</span></span>
+                <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400"></i>
+              </button>
+              <button class="chat-setting-row w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50/70 transition text-left" data-msg="Intelligence personnalisée">
+                <span class="flex items-center gap-4"><i data-lucide="user-plus" class="w-5 h-5 text-gray-600"></i><span class="text-[15px]">Intelligence personnalisée</span></span>
+                <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400"></i>
+              </button>
+              <button id="settings-go-agent-btn" class="w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50/70 transition text-left">
+                <span class="flex items-center gap-4"><i data-lucide="sparkles" class="w-5 h-5 text-gray-600"></i><span class="text-[15px]">Paramètres d'Agent</span></span>
+                <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400"></i>
+              </button>
+              <button class="chat-setting-row w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50/70 transition text-left" data-msg="Gestionnaire de Gems">
+                <span class="flex items-center gap-4"><i data-lucide="gem" class="w-5 h-5 text-gray-600"></i><span class="text-[15px]">Gestionnaire de Gems</span></span>
+                <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400"></i>
+              </button>
+              <div class="w-full px-5 py-4 flex items-center justify-between">
+                <span class="flex items-center gap-4"><i data-lucide="moon" class="w-5 h-5 text-gray-600"></i><span class="text-[15px]">Thème</span></span>
+                <select id="chat-theme-select" class="text-sm bg-transparent text-gray-600 font-medium focus:outline-none cursor-pointer">
+                  <option value="light">Système (Clair)</option>
+                  <option value="dark">Sombre</option>
+                </select>
+              </div>
+              <button class="chat-setting-row w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50/70 transition text-left" data-msg="Paramètres vocaux">
+                <span class="flex items-center gap-4"><i data-lucide="audio-lines" class="w-5 h-5 text-gray-600"></i><span class="text-[15px]">Voix</span></span>
+                <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400"></i>
+              </button>
+              <button class="chat-setting-row w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50/70 transition text-left" data-msg="Contenus multimédias">
+                <span class="flex items-center gap-4"><i data-lucide="music" class="w-5 h-5 text-gray-600"></i><span class="text-[15px]">Contenus multimédias</span></span>
+                <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400"></i>
+              </button>
+              <button class="chat-setting-row w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50/70 transition text-left" data-msg="Commandes de contrôle des appareils">
+                <span class="flex items-center gap-4"><i data-lucide="smartphone" class="w-5 h-5 text-gray-600"></i><span class="text-[15px]">Commandes de contrôle des appareils</span></span>
+                <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div id="chat-bottom-bar" class="px-4 pb-5 pt-2 shrink-0 flex flex-col items-center gap-3 z-10">
+        <div id="chat-mode-switcher" class="inline-flex items-center gap-1 p-1 rounded-full bg-white/60 backdrop-blur-md border border-white/70 shadow-sm text-[13px]">
+          <button data-switch-mode="chat" class="px-4 py-1.5 rounded-full bg-white text-gray-900 font-medium shadow-sm transition">Chat</button>
+          <button data-switch-mode="agent" class="px-4 py-1.5 rounded-full text-gray-700 hover:bg-white/60 font-medium transition">Agent</button>
+          <button data-switch-mode="code" class="px-4 py-1.5 rounded-full text-gray-700 hover:bg-white/60 font-medium transition">Code</button>
+        </div>
+
+        <form id="chat-input-form" class="chat-pill-input w-full max-w-[680px] bg-white rounded-full shadow-[0_4px_20px_rgba(0,0,0,0.08)] border border-gray-200/80 px-3 py-2 flex items-center gap-2">
+          <button type="button" id="chat-plus-btn" title="Ajouter un fichier" class="w-9 h-9 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-700 shrink-0 transition">
+            <i data-lucide="plus" class="w-5 h-5"></i>
+          </button>
+          <input id="chat-input" type="text" placeholder="Demandez à Gemini" autocomplete="off" class="flex-1 bg-transparent text-[15px] focus:outline-none px-1 min-w-0" />
+          <button type="button" id="chat-mic-btn" title="Dictée vocale" class="w-9 h-9 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-700 shrink-0 transition">
+            <i data-lucide="mic" class="w-4 h-4"></i>
+          </button>
+          <button type="submit" id="chat-send-btn" title="Envoyer" class="w-9 h-9 rounded-full bg-[#e8f0fe] text-[#001d35] hover:bg-[#d2e3fc] flex items-center justify-center shrink-0 transition">
+            <i id="chat-send-icon" data-lucide="audio-lines" class="w-4 h-4"></i>
+          </button>
+        </form>
+      </div>
+    </main>
+  </div>
+
+
+  <!-- =================================================================== -->
+  <!-- INTERFACE 2: AGENT MODE (Exact Gemini Layout + Purple/Blue Glow + Luxurious Terminal) -->
+  <!-- =================================================================== -->
+  <div id="interface-agent" class="workspace-interface relative bg-white text-[#1f1f1f]">
+
+    <!-- Exact Same Left Sidebar as Chat -->
+    <aside id="agent-sidebar" class="w-[280px] shrink-0 bg-[#f8f9fa] border-r border-gray-200/80 hidden md:flex flex-col h-full">
+      <div class="px-4 pt-3.5 pb-2 flex items-center justify-between">
+        <span class="text-[20px] font-medium tracking-tight">Gemini</span>
+        <div class="flex items-center gap-1">
+          <button id="agent-search-tasks-btn" title="Rechercher" class="p-2 rounded-full hover:bg-gray-200/70 transition-colors">
+            <i data-lucide="search" class="w-4 h-4"></i>
+          </button>
+          <button id="agent-sidebar-toggle" title="Réduire le menu" class="p-2 rounded-full hover:bg-gray-200/70 transition-colors">
+            <i data-lucide="panel-left" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+
+      <div id="agent-search-box" class="hidden px-3 pb-2">
+        <input id="agent-search-input" type="text" placeholder="Rechercher une tâche..." class="w-full px-3 py-1.5 text-sm rounded-full bg-white border border-gray-300 focus:outline-none focus:border-purple-500 text-gray-800" />
+      </div>
+
+      <div class="flex-1 overflow-y-auto px-2.5 py-1 space-y-4">
+        <nav class="space-y-0.5 text-[14px]">
+          <button id="agent-new-task-btn" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-full bg-[#e9eef6] font-medium text-left transition-colors">
+            <i data-lucide="square-pen" class="w-4 h-4 shrink-0"></i>
+            <span>Nouvelle discussion</span>
+          </button>
+          <button id="agent-library-nav-btn" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+            <i data-lucide="layout-grid" class="w-4 h-4 shrink-0"></i>
+            <span>Bibliothèque</span>
+          </button>
+          <button id="agent-agents-nav-btn" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+            <i data-lucide="sparkles" class="w-4 h-4 shrink-0"></i>
+            <span>Agents</span>
+          </button>
+          <button class="w-full flex items-center gap-3 px-3 py-2.5 rounded-full hover:bg-gray-200/60 text-left transition-colors" onclick="document.querySelector('[data-chat-nav=\'scheduled\']').click()">
+            <i data-lucide="clock" class="w-4 h-4 shrink-0"></i>
+            <span>Programmé</span>
+          </button>
+        </nav>
+
+        <div>
+          <div class="px-3 mb-1.5 text-[12px] font-medium text-gray-500">Notebooks</div>
+          <div class="space-y-0.5 text-[14px]">
+            <button id="agent-add-project-btn" class="w-full flex items-center gap-3 px-3 py-2 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+              <i data-lucide="plus" class="w-4 h-4 shrink-0"></i>
+              <span>Nouveau notebook</span>
+            </button>
+            <button class="w-full flex items-center gap-3 px-3 py-2 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+              <i data-lucide="book-open" class="w-4 h-4 shrink-0 text-gray-600"></i>
+              <span class="truncate" dir="rtl">دراسة اسلامية فصل اول</span>
+            </button>
+            <button class="w-full flex items-center gap-3 px-3 py-2 rounded-full hover:bg-gray-200/60 text-left transition-colors">
+              <i data-lucide="book-open" class="w-4 h-4 shrink-0 text-gray-600"></i>
+              <span class="truncate">AnesNT</span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="px-3 mb-1.5 flex items-center justify-between text-[12px] font-medium text-gray-500">
+            <span>Toutes</span>
+            <i data-lucide="list-filter" class="w-3.5 h-3.5"></i>
+          </div>
+          <div id="agent-tasks-list" class="space-y-0.5 text-[13.5px]"></div>
+        </div>
+      </div>
+
+      <div class="p-3 border-t border-gray-200/70 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-full bg-[#b5174b] text-white flex items-center justify-center text-sm font-medium shrink-0">a</div>
+          <button class="px-3 py-1.5 rounded-full bg-[#c2e7ff] text-[#001d35] text-xs font-medium truncate hover:brightness-95 transition">
+            Forfait supéri...
+          </button>
+        </div>
+        <button id="agent-dock-settings" title="Paramètres" class="p-2 rounded-full hover:bg-gray-200/70 transition-colors shrink-0">
+          <i data-lucide="settings" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Agent Area (Same structure as Chat, with Purple + Blue Glow) -->
+    <main id="agent-main-area" class="flex-1 flex flex-col h-full min-w-0 relative agent-purple-sky-bg transition-all duration-300">
+      <header class="h-14 px-4 flex items-center justify-between shrink-0 z-10">
+        <div class="flex items-center gap-2 relative">
+          <button id="agent-sidebar-reopen" title="Afficher le menu" class="hidden p-2 rounded-full hover:bg-black/5 transition-colors">
+            <i data-lucide="menu" class="w-5 h-5"></i>
+          </button>
+          <button id="agent-model-btn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-black/5 text-[16px] font-medium transition-colors">
+            <span>Gemini</span>
+            <span id="agent-model-label" class="text-purple-700 font-medium">Agent</span>
+            <i data-lucide="chevron-down" class="w-4 h-4 text-gray-500"></i>
+          </button>
+          <div id="agent-model-menu" class="hidden absolute left-0 top-11 w-56 rounded-2xl bg-white shadow-lg border border-gray-200 py-1.5 z-50 text-gray-800">
+            <button data-agent-model="Agent" class="agent-model-opt w-full px-4 py-2 text-left text-sm hover:bg-gray-100 flex items-center justify-between">
+              <div><div class="font-medium">Agent Auto</div><div class="text-xs text-gray-500">Exécution autonome rapide</div></div>
+              <i data-lucide="check" class="w-4 h-4 text-purple-600"></i>
+            </button>
+            <button data-agent-model="Agent Pro" class="agent-model-opt w-full px-4 py-2 text-left text-sm hover:bg-gray-100 flex items-center justify-between">
+              <div><div class="font-medium">Agent Pro</div><div class="text-xs text-gray-500">Raisonnement multi-étapes</div></div>
+            </button>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <button id="agent-notif-btn" title="Discussion temporaire" class="p-2 rounded-full hover:bg-black/5 transition-colors">
+            <i data-lucide="message-square-dashed" class="w-4 h-4"></i>
+          </button>
+          <button class="hidden sm:inline-flex items-center px-3.5 py-1.5 rounded-full bg-[#c2e7ff] text-[#001d35] text-xs font-medium hover:brightness-95 transition">
+            Forfait supérieur
+          </button>
+          <div class="w-8 h-8 rounded-full bg-[#b5174b] text-white flex items-center justify-center text-sm font-medium">a</div>
+        </div>
+      </header>
+
+      <!-- AGENT VIEW 1: HOME (Exact Gemini Greeting + Purple/Blue Glow) -->
+      <section id="agent-view-home" class="flex-1 flex flex-col justify-between px-4 pb-5 pt-4">
+        <div></div>
+        <div class="flex flex-col items-center text-center max-w-xl mx-auto my-auto">
+          <svg class="w-9 h-9 mb-3 drop-shadow-[0_4px_14px_rgba(139,92,246,0.45)]" viewBox="0 0 28 28" fill="none">
+            <path d="M14 2C14.6 8.8 19.2 13.4 26 14C19.2 14.6 14.6 19.2 14 26C13.4 19.2 8.8 14.6 2 14C8.8 13.4 13.4 8.8 14 2Z" fill="url(#agentPurpleBlueGrad)"/>
+            <defs>
+              <linearGradient id="agentPurpleBlueGrad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#9333EA"/>
+                <stop offset="55%" stop-color="#6366F1"/>
+                <stop offset="100%" stop-color="#3B82F6"/>
+              </linearGradient>
+            </defs>
+          </svg>
+          <h1 class="text-[28px] sm:text-[32px] font-normal tracking-tight">Comment ça va, anes ?</h1>
+        </div>
+
+        <div class="flex flex-col items-center gap-3 w-full">
+          <div class="inline-flex items-center gap-1 p-1 rounded-full bg-white/60 backdrop-blur-md border border-white/75 shadow-sm text-[13px]">
+            <button data-switch-mode="chat" class="px-4 py-1.5 rounded-full text-gray-700 hover:bg-white/60 font-medium transition">Chat</button>
+            <button data-switch-mode="agent" class="px-4 py-1.5 rounded-full bg-white text-purple-700 font-semibold shadow-sm transition">Agent</button>
+            <button data-switch-mode="code" class="px-4 py-1.5 rounded-full text-gray-700 hover:bg-white/60 font-medium transition">Code</button>
+          </div>
+
+          <form id="agent-task-form" class="w-full max-w-[680px] bg-white rounded-full shadow-[0_4px_24px_rgba(124,58,237,0.14)] border border-purple-200/70 px-3 py-2 flex items-center gap-2">
+            <button type="button" id="agent-attach-btn" title="Ajouter un fichier" class="w-9 h-9 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-700 shrink-0 transition">
+              <i data-lucide="plus" class="w-5 h-5"></i>
+            </button>
+            <input id="agent-task-input" type="text" placeholder="Demandez à Gemini" autocomplete="off" class="flex-1 bg-transparent text-[15px] focus:outline-none px-1 min-w-0" />
+            <button type="button" id="agent-mic-btn" title="Dictée vocale" class="w-9 h-9 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-700 shrink-0 transition">
+              <i data-lucide="mic" class="w-4 h-4"></i>
+            </button>
+            <button type="submit" title="Envoyer" class="w-9 h-9 rounded-full bg-gradient-to-r from-purple-100 to-blue-100 text-purple-800 hover:brightness-95 flex items-center justify-center shrink-0 transition">
+              <i data-lucide="audio-lines" class="w-4 h-4"></i>
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <!-- AGENT VIEW 2: SPLIT WORKSPACE (Matching image_2839c2.png in Gemini Chat Style) -->
+      <section id="agent-view-run" class="hidden flex-1 flex flex-col lg:flex-row gap-3 px-4 pb-4 pt-1 min-h-0 overflow-hidden">
+        <!-- Left Column: Agent Response Stream + Repo/Diff/Create PR Composer -->
+        <div class="flex-1 flex flex-col min-w-0 min-h-0">
+          <!-- Stream -->
+          <div class="flex-1 overflow-y-auto pr-2 space-y-4">
+            <div class="flex justify-end">
+              <div id="agent-run-title" class="max-w-[82%] px-4 py-2.5 rounded-3xl bg-white/85 backdrop-blur-sm text-[14.5px] text-gray-900 shadow-sm" dir="auto">
+                Optimize onboarding flow
+              </div>
+            </div>
+
+            <div class="space-y-3.5 px-1">
+              <div class="flex items-center justify-between border-b border-purple-100/80 pb-2.5">
+                <span class="text-xs font-semibold text-purple-700 flex items-center gap-1.5">
+                  <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+                  <span>Gemini Agent · Live Loop</span>
+                </span>
+                <span id="agent-run-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-purple-100 text-purple-800">Running</span>
+              </div>
+              <div id="agent-steps-container" class="space-y-3"></div>
+              <div class="flex items-center justify-between pt-2 border-t border-purple-100/70 text-xs text-gray-500">
+                <div class="flex items-center gap-2">
+                  <button id="agent-copy-res-btn" class="p-1.5 rounded-lg hover:bg-white/80 text-gray-600" title="Copier"><i data-lucide="copy" class="w-3.5 h-3.5"></i></button>
+                  <button id="agent-replay-btn" class="p-1.5 rounded-lg hover:bg-white/80 text-gray-600" title="Relancer"><i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i></button>
+                </div>
+                <span id="agent-elapsed-label">Live · Sandbox</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bottom Composer Card (Exact image_2839c2.png structure in Gemini style) -->
+          <div class="mt-3 rounded-2xl bg-white/90 backdrop-blur-md border border-purple-200/80 shadow-[0_6px_24px_rgba(124,58,237,0.12)] overflow-hidden shrink-0">
+            <!-- Repo / Diff / Create PR Strip -->
+            <div class="px-3.5 py-2 bg-purple-50/70 border-b border-purple-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-2 text-gray-700">
+                <i data-lucide="git-branch" class="w-3.5 h-3.5 text-purple-600"></i>
+                <span class="font-medium">anes / agent-workspace</span>
+                <span class="px-2 py-0.5 rounded-md bg-white border border-gray-200 code-mono text-[11px]">
+                  <span class="text-emerald-600 font-semibold">+926</span>
+                  <span class="text-rose-500 font-semibold ml-1">-28</span>
+                </span>
+              </div>
+              <button id="agent-create-pr-btn" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-gray-50 border border-gray-200 text-gray-800 font-medium transition">
+                <i data-lucide="git-pull-request" class="w-3.5 h-3.5 text-purple-600"></i>
+                <span>Create PR</span>
+              </button>
+            </div>
+
+            <!-- Follow-up Input -->
+            <form id="agent-steer-form" class="p-3 space-y-2">
+              <input id="agent-steer-input" type="text" placeholder="What would you like to do?" autocomplete="off" class="w-full bg-transparent text-[14.5px] text-gray-900 placeholder-gray-400 focus:outline-none" />
+              <div class="flex items-center justify-between pt-1">
+                <div class="inline-flex items-center gap-1 p-0.5 rounded-full bg-gray-100 text-[11.5px]">
+                  <button data-switch-mode="chat" type="button" class="px-2.5 py-1 rounded-full text-gray-600 hover:text-gray-900 font-medium">Chat</button>
+                  <button data-switch-mode="agent" type="button" class="px-2.5 py-1 rounded-full bg-white text-purple-700 font-semibold shadow-sm">Agent</button>
+                  <button data-switch-mode="code" type="button" class="px-2.5 py-1 rounded-full text-gray-600 hover:text-gray-900 font-medium">Code</button>
+                </div>
+                <button type="submit" class="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-purple-600 to-blue-600 text-white text-xs font-medium hover:brightness-110 transition">
+                  Send
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- Right Column: Live Preview & Luxurious Terminal Window (Matching image_2839c2.png) -->
+        <div id="agent-right-panel" class="w-full lg:w-[50%] flex flex-col rounded-2xl bg-[#0d1117] border border-purple-500/30 shadow-[0_16px_44px_rgba(88,28,135,0.22)] overflow-hidden h-72 lg:h-full shrink-0">
+          <!-- Preview / Terminal Top Bar -->
+          <div class="px-3.5 py-2.5 bg-[#161b22] border-b border-white/10 flex items-center justify-between gap-2 text-xs text-gray-300 shrink-0">
+            <div class="flex items-center gap-2 min-w-0 flex-1">
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
+              <span class="truncate font-medium text-gray-200">Agent Preview : 3000</span>
+              <span class="text-gray-500">/</span>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button data-agent-rtab="terminal" class="agent-rtab px-2.5 py-1 rounded-md bg-purple-600/30 text-purple-200 font-medium">Terminal</button>
+              <button data-agent-rtab="preview" class="agent-rtab px-2.5 py-1 rounded-md text-gray-400 hover:text-white">Preview</button>
+              <button id="agent-preview-refresh" title="Refresh" class="p-1.5 rounded-md hover:bg-white/10 text-gray-400 hover:text-white"><i data-lucide="rotate-cw" class="w-3.5 h-3.5"></i></button>
+              <button id="agent-preview-close" title="Close" class="p-1.5 rounded-md hover:bg-white/10 text-gray-400 hover:text-white"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+            </div>
+          </div>
+
+          <!-- Right Tab 1: Luxurious Terminal -->
+          <div id="agent-comp-terminal" class="flex-1 p-4 code-mono text-[12.5px] leading-relaxed text-emerald-300/95 space-y-1.5 overflow-y-auto bg-[#0b0e14]"></div>
+
+          <!-- Right Tab 2: Live Preview -->
+          <div id="agent-comp-preview" class="hidden flex-1 bg-white p-6 overflow-y-auto text-gray-900">
+            <div class="max-w-md mx-auto space-y-4">
+              <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-purple-50 text-purple-700 text-xs font-medium">Live Sandbox Preview</div>
+              <h3 id="agent-preview-title" class="text-xl font-semibold">Application Ready</h3>
+              <p class="text-sm text-gray-600">Rendered output from the autonomous Agent sandbox on port 3000.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+
+  <!-- =================================================================== -->
+  <!-- INTERFACE 3: CODE IDE (VS Code Engineering Masterpiece)             -->
+  <!-- =================================================================== -->
+  <div id="interface-code" class="workspace-interface vscode-font flex-col bg-[#1e1e1e] text-[#cccccc]">
+
+    <!-- Top Title Bar -->
+    <header class="h-[35px] bg-[#323233] px-3 flex items-center justify-between text-[12px] shrink-0 border-b border-[#252526]">
+      <div class="flex items-center gap-3">
+        <svg class="w-4 h-4 shrink-0 text-[#007acc]" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M17.5 2L8.7 10.1 4.2 6.7 2 7.8v8.4l2.2 1.1 4.5-3.4L17.5 22l4.5-2.1V4.1L17.5 2zm0 4.6v10.8L11.3 12l6.2-5.4z"/>
+        </svg>
+        <nav class="hidden md:flex items-center gap-2 text-[#cccccc]">
+          <button class="code-menu-toast hover:bg-white/10 px-1.5 py-0.5 rounded" data-msg="File menu">File</button>
+          <button class="code-menu-toast hover:bg-white/10 px-1.5 py-0.5 rounded" data-msg="Edit menu">Edit</button>
+          <button class="code-menu-toast hover:bg-white/10 px-1.5 py-0.5 rounded" data-msg="Selection menu">Selection</button>
+          <button id="code-view-theme-btn" class="hover:bg-white/10 px-1.5 py-0.5 rounded">View</button>
+          <button id="code-go-palette-btn" class="hover:bg-white/10 px-1.5 py-0.5 rounded">Go</button>
+          <button id="code-run-menu-btn" class="hover:bg-white/10 px-1.5 py-0.5 rounded">Run</button>
+          <button id="code-terminal-menu-btn" class="hover:bg-white/10 px-1.5 py-0.5 rounded">Terminal</button>
+          <button class="code-menu-toast hover:bg-white/10 px-1.5 py-0.5 rounded" data-msg="VS Code v1.96 — JavaFX Workspace">Help</button>
+        </nav>
+      </div>
+
+      <button id="code-palette-trigger" class="hidden sm:flex items-center gap-2 px-4 py-0.5 rounded bg-[#3c3c3c] hover:bg-[#464647] text-[#cccccc] text-xs border border-[#4c4c4c] transition">
+        <i data-lucide="search" class="w-3 h-3 text-gray-400"></i>
+        <span id="code-window-title">Main.java - HelloFX - Visual Studio Code</span>
+      </button>
+
+      <div class="flex items-center gap-3">
+        <button id="code-toggle-ai-btn" title="Toggle AI Code Assistant" class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#252526] hover:bg-[#3c3c3c] text-[#9cdcfe] border border-[#3c3c3c] text-[11px]">
+          <i data-lucide="sparkles" class="w-3 h-3"></i><span>AI Assist</span>
+        </button>
+        <div class="inline-flex items-center gap-0.5 p-0.5 rounded bg-[#252526] border border-[#3c3c3c] text-[11px]">
+          <button data-switch-mode="chat" class="px-2.5 py-0.5 rounded text-gray-400 hover:text-white transition">Chat</button>
+          <button data-switch-mode="agent" class="px-2.5 py-0.5 rounded text-gray-400 hover:text-white transition">Agent</button>
+          <button data-switch-mode="code" class="px-2.5 py-0.5 rounded bg-[#007acc] text-white font-medium transition">Code</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main IDE Body -->
+    <div class="flex-1 flex min-h-0 relative">
+
+      <!-- Command Palette Overlay -->
+      <div id="code-command-palette" class="hidden absolute top-1 left-1/2 -translate-x-1/2 w-[92%] max-w-[600px] bg-[#252526] border border-[#3c3c3c] shadow-2xl rounded-md z-50 overflow-hidden">
+        <div class="p-2 border-b border-[#3c3c3c]">
+          <input id="code-palette-input" type="text" value=">java:" class="w-full bg-[#3c3c3c] text-white text-[13px] px-2.5 py-1.5 rounded border border-[#007acc] focus:outline-none code-mono" />
+        </div>
+        <div id="code-palette-list" class="max-h-72 overflow-y-auto py-1 text-[13px]"></div>
+      </div>
+
+      <!-- Activity Bar -->
+      <aside class="w-12 bg-[#333333] flex flex-col items-center justify-between py-2 shrink-0 border-r border-[#252526]">
+        <div class="flex flex-col items-center gap-1 w-full">
+          <button data-activity="explorer" class="code-act-btn w-full py-2.5 flex justify-center border-l-2 border-white text-white" title="Explorer">
+            <i data-lucide="files" class="w-5 h-5"></i>
+          </button>
+          <button data-activity="search" class="code-act-btn w-full py-2.5 flex justify-center border-l-2 border-transparent text-gray-400 hover:text-white" title="Search">
+            <i data-lucide="search" class="w-5 h-5"></i>
+          </button>
+          <button data-activity="git" class="code-act-btn w-full py-2.5 flex justify-center border-l-2 border-transparent text-gray-400 hover:text-white relative" title="Source Control">
+            <i data-lucide="git-branch" class="w-5 h-5"></i>
+            <span class="absolute top-2 right-2 w-4 h-4 rounded-full bg-[#007acc] text-white text-[9px] flex items-center justify-center font-bold">2</span>
+          </button>
+          <button data-activity="debug" class="code-act-btn w-full py-2.5 flex justify-center border-l-2 border-transparent text-gray-400 hover:text-white" title="Run and Debug">
+            <i data-lucide="play" class="w-5 h-5"></i>
+          </button>
+          <button data-activity="extensions" class="code-act-btn w-full py-2.5 flex justify-center border-l-2 border-transparent text-gray-400 hover:text-white" title="Extensions">
+            <i data-lucide="blocks" class="w-5 h-5"></i>
+          </button>
+        </div>
+        <div class="flex flex-col items-center gap-3 text-gray-400">
+          <button id="code-account-btn" class="hover:text-white" title="Accounts"><i data-lucide="circle-user" class="w-5 h-5"></i></button>
+          <button id="code-gear-btn" class="hover:text-white" title="Command Palette"><i data-lucide="settings" class="w-5 h-5"></i></button>
+        </div>
+      </aside>
+
+      <!-- Multi-Panel Left Sidebar -->
+      <aside id="code-sidebar" class="w-64 bg-[#252526] hidden sm:flex flex-col shrink-0 border-r border-[#1e1e1e] text-[13px]">
+
+        <!-- Panel 1: EXPLORER -->
+        <div id="code-panel-explorer" class="code-side-panel flex-1 flex flex-col overflow-hidden">
+          <div class="px-4 py-2 text-[11px] font-semibold tracking-wider text-gray-400 flex items-center justify-between">
+            <span>EXPLORER</span>
+            <i data-lucide="more-horizontal" class="w-4 h-4"></i>
+          </div>
+          <div class="flex-1 overflow-y-auto">
+            <div class="px-2 py-1 flex items-center gap-1 font-semibold text-[11px] text-gray-300">
+              <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i><span>HELLOFX</span>
+            </div>
+            <div class="pl-3 space-y-0.5 text-[13px]">
+              <div class="flex items-center gap-1.5 px-2 py-0.5 text-gray-400"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i><span>.vscode</span></div>
+              <div class="flex items-center gap-1.5 px-2 py-0.5 text-gray-400"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i><span>bin</span></div>
+              <div class="flex items-center gap-1.5 px-2 py-0.5 text-gray-400"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i><span>lib</span></div>
+              <div class="flex items-center gap-1.5 px-2 py-0.5 text-gray-200"><i data-lucide="chevron-down" class="w-3.5 h-3.5"></i><span>src\hellofx</span></div>
+              <div class="pl-5 space-y-0.5">
+                <button data-code-file="Controller.java" class="code-file-btn w-full flex items-center gap-2 px-2 py-1 hover:bg-[#2a2d2e] text-left rounded-sm">
+                  <span class="text-[#e34c26] font-bold text-xs">J</span><span>Controller.java</span>
+                </button>
+                <button data-code-file="hellofx.fxml" class="code-file-btn w-full flex items-center gap-2 px-2 py-1 hover:bg-[#2a2d2e] text-left rounded-sm">
+                  <span class="text-[#d48b3b] font-bold text-xs">◈</span><span>hellofx.fxml</span>
+                </button>
+                <button data-code-file="Main.java" class="code-file-btn w-full flex items-center gap-2 px-2 py-1 bg-[#37373d] text-white text-left rounded-sm">
+                  <span class="text-[#e34c26] font-bold text-xs">J</span><span>Main.java</span>
+                </button>
+              </div>
+              <button data-code-file="README.md" class="code-file-btn w-full flex items-center gap-2 px-2 py-1 hover:bg-[#2a2d2e] text-left rounded-sm">
+                <span class="text-[#519aba] font-bold text-xs">ⓘ</span><span>README.md</span>
+              </button>
+            </div>
+
+            <div class="mt-4 border-t border-[#333333] pt-2">
+              <div class="px-2 py-1 flex items-center gap-1 font-semibold text-[11px] text-gray-300">
+                <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i><span>JAVA PROJECTS</span>
+              </div>
+              <div class="pl-4 text-[12.5px] text-gray-400 space-y-1 py-1">
+                <div class="flex items-center gap-1.5 text-gray-200"><i data-lucide="folder" class="w-3.5 h-3.5"></i><span>HelloFX</span></div>
+                <div class="pl-4 space-y-1">
+                  <div>src</div>
+                  <div class="text-gray-300">{} hellofx</div>
+                  <div>JRE System Library [jdk-11]</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="mt-2 border-t border-[#333333] pt-2">
+              <div class="px-2 py-1 flex items-center gap-1 font-semibold text-[11px] text-gray-300">
+                <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i><span>OUTLINE</span>
+              </div>
+              <div id="code-outline-list" class="pl-4 pr-2 py-1 space-y-1 text-xs text-gray-300"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel 2: SEARCH -->
+        <div id="code-panel-search" class="code-side-panel hidden flex-1 flex flex-col p-3 space-y-3 overflow-y-auto">
+          <div class="text-[11px] font-semibold tracking-wider text-gray-400">SEARCH</div>
+          <input id="code-global-search-input" type="text" placeholder="Search across files..." class="w-full bg-[#3c3c3c] text-white text-xs px-2.5 py-1.5 rounded border border-[#4c4c4c] focus:border-[#007acc] focus:outline-none" />
+          <div id="code-global-search-results" class="space-y-1.5 text-xs text-gray-300">
+            <div class="text-gray-500">Type a keyword (e.g. Stage, FXML, Hello)</div>
+          </div>
+        </div>
+
+        <!-- Panel 3: SOURCE CONTROL (GIT) -->
+        <div id="code-panel-git" class="code-side-panel hidden flex-1 flex flex-col p-3 space-y-3 overflow-y-auto">
+          <div class="text-[11px] font-semibold tracking-wider text-gray-400">SOURCE CONTROL</div>
+          <input id="code-git-msg" type="text" placeholder="Message (Ctrl+Enter to commit)" class="w-full bg-[#3c3c3c] text-white text-xs px-2.5 py-1.5 rounded border border-[#4c4c4c] focus:border-[#007acc] focus:outline-none" />
+          <button id="code-git-commit-btn" class="w-full py-1.5 rounded bg-[#007acc] hover:bg-[#006bb3] text-white text-xs font-medium transition">Commit</button>
+          <div class="text-[11px] text-gray-400 pt-1">Changes (2)</div>
+          <div id="code-git-changes" class="space-y-1 text-xs">
+            <button data-code-file="Main.java" class="code-file-btn w-full flex items-center justify-between px-2 py-1 hover:bg-[#2a2d2e] rounded">
+              <span>Main.java</span><span class="text-amber-400 font-bold">M</span>
+            </button>
+            <button data-code-file="Controller.java" class="code-file-btn w-full flex items-center justify-between px-2 py-1 hover:bg-[#2a2d2e] rounded">
+              <span>Controller.java</span><span class="text-emerald-400 font-bold">U</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Panel 4: RUN & DEBUG -->
+        <div id="code-panel-debug" class="code-side-panel hidden flex-1 flex flex-col p-3 space-y-3 overflow-y-auto">
+          <div class="text-[11px] font-semibold tracking-wider text-gray-400">RUN AND DEBUG</div>
+          <button id="code-debug-start-btn" class="w-full py-1.5 rounded bg-[#007acc] hover:bg-[#006bb3] text-white text-xs font-medium flex items-center justify-center gap-1.5">
+            <i data-lucide="play" class="w-3.5 h-3.5"></i><span>Launch HelloFX (JDK 11)</span>
+          </button>
+          <div class="text-[11px] text-gray-400 pt-2">BREAKPOINTS</div>
+          <div class="text-xs text-gray-300 space-y-1">
+            <div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full bg-red-500"></span><span>Main.java : line 14</span></div>
+          </div>
+        </div>
+
+        <!-- Panel 5: EXTENSIONS -->
+        <div id="code-panel-extensions" class="code-side-panel hidden flex-1 flex flex-col p-3 space-y-2.5 overflow-y-auto">
+          <div class="text-[11px] font-semibold tracking-wider text-gray-400">EXTENSIONS: INSTALLED</div>
+          <div class="p-2.5 rounded bg-[#1e1e1e] border border-[#333] space-y-1">
+            <div class="font-semibold text-xs text-white">Extension Pack for Java</div>
+            <div class="text-[11px] text-gray-400">Microsoft · v0.29.0</div>
+          </div>
+          <div class="p-2.5 rounded bg-[#1e1e1e] border border-[#333] space-y-1">
+            <div class="font-semibold text-xs text-white">Gemini Code Assist</div>
+            <div class="text-[11px] text-emerald-400">Enabled · AI Pair Programmer</div>
+          </div>
+          <div class="p-2.5 rounded bg-[#1e1e1e] border border-[#333] space-y-1">
+            <div class="font-semibold text-xs text-white">JavaFX Support</div>
+            <div class="text-[11px] text-gray-400">SceneBuilder &amp; FXML</div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Editor + Terminal Column -->
+      <div class="flex-1 flex flex-col min-w-0 bg-[#1e1e1e]">
+        <!-- Tabs Bar -->
+        <div class="h-9 bg-[#252526] flex items-center justify-between border-b border-[#1e1e1e] shrink-0 overflow-x-auto">
+          <div id="code-tabs-bar" class="flex items-center h-full"></div>
+          <div class="flex items-center gap-2 px-3 text-gray-400 shrink-0">
+            <button id="code-run-btn" title="Run Java" class="p-1 rounded hover:bg-white/10 text-emerald-400 flex items-center gap-1 text-xs">
+              <i data-lucide="play" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Run</span>
+            </button>
+            <button id="code-toggle-terminal-btn" title="Toggle Terminal" class="p-1 rounded hover:bg-white/10 text-gray-300">
+              <i data-lucide="terminal" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Breadcrumb -->
+        <div id="code-breadcrumb" class="h-6 px-4 bg-[#1e1e1e] flex items-center gap-1.5 text-xs text-gray-400 border-b border-[#252526] shrink-0"></div>
+
+        <!-- Code Editor + Optional AI Assist Split -->
+        <div id="code-editor-area" class="flex-1 flex min-h-0 overflow-hidden bg-[#1e1e1e]">
+          <div id="code-editor-scroll" class="flex-1 overflow-auto p-3 code-mono text-[13.5px] leading-[1.55]">
+            <table id="code-lines-table" class="w-full border-collapse"></table>
+          </div>
+
+          <!-- Minimap -->
+          <div id="code-minimap" class="hidden lg:block w-16 bg-[#1e1e1e] border-l border-[#252526] p-2 opacity-40 shrink-0 select-none">
+            <div class="space-y-1">
+              <div class="h-1 w-8 bg-blue-400 rounded"></div>
+              <div class="h-1 w-10 bg-purple-400 rounded"></div>
+              <div class="h-1 w-11 bg-purple-400 rounded"></div>
+              <div class="h-1 w-9 bg-purple-400 rounded"></div>
+              <div class="h-1 w-10 bg-blue-400 rounded mt-2"></div>
+              <div class="h-1 w-7 bg-yellow-300 rounded"></div>
+              <div class="h-1 w-12 bg-gray-400 rounded"></div>
+            </div>
+          </div>
+
+          <!-- Right AI Code Assistant Panel -->
+          <aside id="code-ai-panel" class="hidden w-72 bg-[#252526] border-l border-[#333333] flex flex-col shrink-0">
+            <div class="px-3 py-2 border-b border-[#333333] flex items-center justify-between text-xs font-semibold text-gray-200">
+              <span class="flex items-center gap-1.5"><i data-lucide="sparkles" class="w-3.5 h-3.5 text-[#9cdcfe]"></i> AI Code Assist</span>
+              <button id="code-close-ai-btn" class="text-gray-400 hover:text-white"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+            </div>
+            <div id="code-ai-messages" class="flex-1 p-3 overflow-y-auto space-y-2.5 text-xs text-gray-300">
+              <div class="p-2.5 rounded bg-[#1e1e1e] border border-[#333]">
+                Ready to explain, refactor, or debug <span class="text-[#9cdcfe]">Main.java</span>.
+              </div>
+            </div>
+            <div class="px-3 pb-2 flex gap-1.5">
+              <button data-ai-cmd="Explain Main.java" class="code-ai-quick px-2 py-1 rounded bg-[#333] hover:bg-[#3c3c3c] text-[11px]">Explain</button>
+              <button data-ai-cmd="Optimize imports" class="code-ai-quick px-2 py-1 rounded bg-[#333] hover:bg-[#3c3c3c] text-[11px]">Refactor</button>
+            </div>
+            <form id="code-ai-form" class="p-2.5 border-t border-[#333333] flex gap-1.5">
+              <input id="code-ai-input" type="text" placeholder="Ask about this file..." class="flex-1 bg-[#3c3c3c] text-white text-xs px-2.5 py-1.5 rounded focus:outline-none" />
+              <button type="submit" class="px-2.5 py-1.5 rounded bg-[#007acc] text-white text-xs">Ask</button>
+            </form>
+          </aside>
+        </div>
+
+        <!-- Integrated Bottom Panel -->
+        <div id="code-terminal-panel" class="h-44 bg-[#181818] border-t border-[#333333] flex flex-col shrink-0">
+          <div class="px-4 py-1.5 flex items-center justify-between text-[11px] uppercase tracking-wider text-gray-400 border-b border-[#252526]">
+            <div class="flex items-center gap-4">
+              <button data-term-tab="terminal" class="code-term-tab text-white border-b border-white pb-0.5">Terminal</button>
+              <button data-term-tab="problems" class="code-term-tab hover:text-white pb-0.5">Problems <span class="text-[10px] bg-[#333] px-1 rounded">0</span></button>
+              <button data-term-tab="output" class="code-term-tab hover:text-white pb-0.5">Output</button>
+            </div>
+            <button id="code-close-terminal-btn" class="hover:text-white"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+          </div>
+          <div id="code-terminal-output" class="flex-1 p-3 overflow-y-auto code-mono text-xs text-gray-300 space-y-1">
+            <div class="text-gray-500">HelloFX Workspace — JDK 11.0.10.9 ready. Type <span class="text-emerald-400">run</span>, <span class="text-emerald-400">git status</span>, or <span class="text-emerald-400">help</span>.</div>
+          </div>
+          <form id="code-terminal-form" class="px-3 py-1.5 border-t border-[#252526] flex items-center gap-2 code-mono text-xs">
+            <span class="text-emerald-400">PS C:\HelloFX&gt;</span>
+            <input id="code-terminal-input" type="text" placeholder="Enter command (run, ls, git status, clear)..." class="flex-1 bg-transparent text-white focus:outline-none" />
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Status Bar -->
+    <footer id="code-status-bar" class="h-[22px] bg-[#007acc] text-white px-2.5 flex items-center justify-between text-[11px] shrink-0">
+      <div class="flex items-center gap-3">
+        <span class="flex items-center gap-1"><i data-lucide="x-circle" class="w-3 h-3"></i> 0 <i data-lucide="alert-triangle" class="w-3 h-3 ml-1"></i> 0</span>
+        <span class="hidden sm:inline flex items-center gap-1"><i data-lucide="git-branch" class="w-3 h-3 inline"></i> main*</span>
+      </div>
+      <div class="flex items-center gap-4">
+        <span id="code-cursor-pos">Ln 14, Col 9</span>
+        <span class="hidden sm:inline">Spaces: 4</span>
+        <span class="hidden sm:inline">UTF-8</span>
+        <span class="hidden sm:inline">CRLF</span>
+        <span id="code-status-lang">Java</span>
+        <span id="code-theme-badge" class="hidden sm:inline cursor-pointer hover:underline">Dark+</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Global Toast -->
+  <div id="app-toast" class="pointer-events-none opacity-0 translate-y-2 fixed bottom-6 right-6 z-[100] px-4 py-2.5 rounded-xl bg-gray-900 text-white text-xs font-medium shadow-lg">
+    Action completed
+  </div>
+
+  <script>
+    (function () {
+      const state = {
+        activeInterface: 'chat',
+        chatSubView: 'home',
+        chatModel: 'Auto',
+        chatStreaming: false,
+        chatStreamTimer: null,
+        activeChatId: null,
+        chatHistory: [
+          { id: 'c1', title: 'استكمال البيانات والمعلومات الإضافية', messages: [{ role: 'user', text: 'اهلا' }, { role: 'ai', text: 'أهلاً وسهلاً بك! كيف يمكنني مساعدتك اليوم؟' }] },
+          { id: 'c2', title: 'شرح تمرين الرياضيات', messages: [{ role: 'user', text: 'اشرح لي تمرين الدوال العددية' }, { role: 'ai', text: 'بكل سرور! أرسل نص التمرين وسأقوم بتبسيطه خطوة بخطوة.' }] },
+          { id: 'c3', title: 'حساب قسمة أعداد', messages: [{ role: 'user', text: 'ما هو ناتج قسمة 144 على 12؟' }, { role: 'ai', text: 'ناتج قسمة 144 على 12 هو 12.' }] },
+          { id: 'c4', title: 'تقدير نقطة الامتحان', messages: [{ role: 'user', text: 'كيف أحسب المعدل الفصلي؟' }, { role: 'ai', text: 'يُحسب بجمع (نقطة الفرض + نقطة الاختبار × 2) ثم القسمة على 3.' }] },
+          { id: 'c5', title: 'انتظار البيانات الإضافية المتبقية', messages: [{ role: 'user', text: 'أكمل التقرير' }, { role: 'ai', text: 'بانتظار تزويدي بالبيانات الإضافية لإتمام التقرير.' }] },
+          { id: 'c6', title: 'إعادة تصميم القالب', messages: [{ role: 'user', text: 'أعد تصميم واجهة المستخدم' }, { role: 'ai', text: 'تم تحديث الألوان والتنسيق ليصبح القالب أكثر تناسقاً.' }] },
+          { id: 'c7', title: 'دروس أولى ثانوي علمي', messages: [{ role: 'user', text: 'ملخص الفيزياء للسنة الأولى ثانوي' }, { role: 'ai', text: 'إليك أهم محاور الفصل الأول: بنية المادة، القوة والحركة.' }] },
+          { id: 'c8', title: 'تصحيح تاريخ البلقان', messages: [{ role: 'user', text: 'تحقق من تاريخ معاهدة البلقان' }, { role: 'ai', text: 'تم التحقق من التواريخ وتصحيح التسلسل الزمني.' }] },
+          { id: 'c9', title: 'تعديل مظهر الصورة الشخصي', messages: [{ role: 'user', text: 'اجعل الإضاءة دافئة' }, { role: 'ai', text: 'تم تعديل توازن الألوان وإضافة إضاءة دافئة.' }] },
+          { id: 'c10', title: 'فهم الشعر الجاهلي', messages: [{ role: 'user', text: 'ما هي خصائص الشعر الجاهلي؟' }, { role: 'ai', text: 'يتميز بصدق العاطفة، جودة الوصف، ومتانة الألفاظ.' }] },
+          { id: 'c11', title: 'شرح درس التفصيل', messages: [{ role: 'user', text: 'لخص لي الدرس' }, { role: 'ai', text: 'هذه خلاصة مركزة لأهم النقاط الأساسية في الدرس.' }] },
+          { id: 'c12', title: 'تقييم وتصحيح التمرين', messages: [{ role: 'user', text: 'هل حلي صحيح؟' }, { role: 'ai', text: 'الخطوة الأولى صحيحة.' }] },
+          { id: 'c13', title: 'مراجعة فرض العلوم', messages: [{ role: 'user', text: 'أسئلة متوقعة في العلوم' }, { role: 'ai', text: 'ركز على التركيب الضوئي والتنفس الخلوي.' }] },
+          { id: 'c14', title: 'تعديل قائمة المشاركين', messages: [{ role: 'user', text: 'أضف أسماء الفريق' }, { role: 'ai', text: 'تم تحديث قائمة المشاركين بنجاح.' }] }
+        ],
+        nanoStyles: [
+          { name: 'Peluche', grad: 'from-amber-200 to-orange-300', icon: '🧸' },
+          { name: 'Affiche années 70', grad: 'from-red-600 to-amber-500', icon: '🎬' },
+          { name: 'Aquarelle', grad: 'from-sky-300 to-teal-200', icon: '🎨' },
+          { name: 'Mug', grad: 'from-stone-200 to-amber-100', icon: '☕' },
+          { name: 'Hollywood', grad: 'from-zinc-800 to-zinc-600 text-white', icon: '🎞️' },
+          { name: 'Sitcom Star', grad: 'from-pink-400 to-purple-500 text-white', icon: '📺' },
+          { name: 'Bois', grad: 'from-amber-800 to-yellow-900 text-white', icon: '🪵' },
+          { name: 'Yoga', grad: 'from-rose-200 to-orange-100', icon: '🧘' },
+          { name: 'Pâte à modeler', grad: 'from-indigo-400 to-cyan-300 text-white', icon: '🗿' },
+          { name: 'Pastel', grad: 'from-pink-200 to-violet-200', icon: '🖍️' },
+          { name: 'Floraison', grad: 'from-emerald-300 to-lime-200', icon: '💐' },
+          { name: 'Classique', grad: 'from-slate-300 to-slate-100', icon: '🖼️' }
+        ],
+
+        // Agent state
+        agentFilterStatus: 'All',
+        agentTasks: [
+          { id: 't1', title: 'Optimize onboarding flow', status: 'running', steps: [
+            { label: 'Analyzing funnel drop-off metrics', tool: 'python.eval', time: '1.2s', done: true },
+            { label: 'Auditing 5-step signup friction points', tool: 'browser.inspect', time: '2.4s', done: true },
+            { label: 'Generating streamlined 2-step prototype', tool: 'file.write', time: 'running', done: false }
+          ], logs: ['$ python3 analyze_funnel.py --cohort=2026-Q4', '-> Drop-off detected at step 3 (42.1%)', '$ agent-builder --template onboarding-v2 --out onboarding_flow.tsx'] },
+          { id: 't2', title: 'Prepare Q3 product roadmap', status: 'done', steps: [
+            { label: 'Synthesizing stakeholder priorities', tool: 'docs.read', time: '0.8s', done: true },
+            { label: 'Mapping milestones across Jul–Sep', tool: 'planner.build', time: '1.5s', done: true },
+            { label: 'Exported roadmap_q3_2026.pdf', tool: 'pdf.render', time: '1.9s', done: true }
+          ], logs: ['$ roadmap-gen --quarter Q3 --format pdf', '✓ 14 initiatives prioritized by RICE score', '✓ Saved roadmap_q3_2026.pdf'] },
+          { id: 't3', title: 'Analyze user feedback from beta test', status: 'done', steps: [
+            { label: 'Clustering 320 beta survey responses', tool: 'python.nlp', time: '2.1s', done: true },
+            { label: 'Extracting top 5 UX pain points', tool: 'file.write', time: '0.7s', done: true }
+          ], logs: ['$ sentiment-cluster beta_320.csv', '✓ Sentiment: 84% positive'] },
+          { id: 't4', title: 'Investigate slow page load reports', status: 'done', steps: [
+            { label: 'Profiling bundle size and LCP', tool: 'lighthouse.run', time: '3.0s', done: true },
+            { label: 'Compressed hero assets & deferred scripts', tool: 'bash.exec', time: '1.1s', done: true }
+          ], logs: ['$ lighthouse https://app.example.com', '✓ LCP improved: 3.8s -> 1.1s'] },
+          { id: 't5', title: 'Document API integration guideline...', status: 'done', steps: [
+            { label: 'Parsing OpenAPI v3 schema', tool: 'schema.parse', time: '0.9s', done: true },
+            { label: 'Generated api_guidelines.md', tool: 'file.write', time: '0.6s', done: true }
+          ], logs: ['$ openapi-doc openapi.yaml', '✓ Documented 18 REST endpoints'] }
+        ],
+        activeAgentTaskId: null,
+
+        // Code state
+        activeCodeFile: 'Main.java',
+        selectedCodeLine: 14,
+        vscThemeIdx: 0,
+        vscThemes: [
+          { name: 'Dark+', cls: '' },
+          { name: 'Monokai', cls: 'vsc-theme-monokai' },
+          { name: 'GitHub Dark', cls: 'vsc-theme-github' },
+          { name: 'One Dark Pro', cls: 'vsc-theme-onedark' }
+        ],
+        openCodeTabs: ['Main.java', 'Controller.java', 'hellofx.fxml'],
+        codeFiles: {
+          'Main.java': {
+            lang: 'Java',
+            breadcrumb: 'src › hellofx › Main.java',
+            outline: [{ name: 'Main (class)', line: 9 }, { name: 'start(Stage)', line: 12 }, { name: 'main(String[])', line: 19 }],
+            lines: [
+              '<span class="syn-kw">package</span> hellofx;',
+              '',
+              '<span class="syn-kw">import</span> javafx.application.<span class="syn-type">Application</span>;',
+              '<span class="syn-kw">import</span> javafx.fxml.<span class="syn-type">FXMLLoader</span>;',
+              '<span class="syn-kw">import</span> javafx.scene.<span class="syn-type">Parent</span>;',
+              '<span class="syn-kw">import</span> javafx.scene.<span class="syn-type">Scene</span>;',
+              '<span class="syn-kw">import</span> javafx.stage.<span class="syn-type">Stage</span>;',
+              '',
+              '<span class="syn-kw">public class</span> <span class="syn-type">Main</span> <span class="syn-kw">extends</span> <span class="syn-type">Application</span> {',
+              '',
+              '    <span class="syn-ann">@Override</span>',
+              '    <span class="syn-kw">public void</span> <span class="syn-fn">start</span>(<span class="syn-type">Stage</span> primaryStage) <span class="syn-kw">throws</span> <span class="syn-type">Exception</span>{',
+              '        <span class="syn-type">Parent</span> root = <span class="syn-type">FXMLLoader</span>.<span class="syn-fn">load</span>(<span class="syn-fn">getClass</span>().<span class="syn-fn">getResource</span>(<span class="syn-str">"hellofx.fxml"</span>));',
+              '        primaryStage.<span class="syn-fn">setTitle</span>(<span class="syn-str">"Hello World"</span>);',
+              '        primaryStage.<span class="syn-fn">setScene</span>(<span class="syn-kw">new</span> <span class="syn-type">Scene</span>(root, <span class="syn-num">400</span>, <span class="syn-num">300</span>));',
+              '        primaryStage.<span class="syn-fn">show</span>();',
+              '    }',
+              '',
+              '    <span class="syn-kw">public static void</span> <span class="syn-fn">main</span>(<span class="syn-type">String</span>[] args) {',
+              '        <span class="syn-fn">launch</span>(args);',
+              '    }',
+              '}'
+            ]
+          },
+          'Controller.java': {
+            lang: 'Java',
+            breadcrumb: 'src › hellofx › Controller.java',
+            outline: [{ name: 'Controller (class)', line: 6 }, { name: 'statusLabel', line: 8 }, { name: 'initialize()', line: 10 }],
+            lines: [
+              '<span class="syn-kw">package</span> hellofx;',
+              '',
+              '<span class="syn-kw">import</span> javafx.fxml.<span class="syn-type">FXML</span>;',
+              '<span class="syn-kw">import</span> javafx.scene.control.<span class="syn-type">Label</span>;',
+              '',
+              '<span class="syn-kw">public class</span> <span class="syn-type">Controller</span> {',
+              '    <span class="syn-ann">@FXML</span>',
+              '    <span class="syn-kw">private</span> <span class="syn-type">Label</span> statusLabel;',
+              '',
+              '    <span class="syn-kw">public void</span> <span class="syn-fn">initialize</span>() {',
+              '        statusLabel.<span class="syn-fn">setText</span>(<span class="syn-str">"JavaFX Ready"</span>);',
+              '    }',
+              '}'
+            ]
+          },
+          'hellofx.fxml': {
+            lang: 'XML',
+            breadcrumb: 'src › hellofx › hellofx.fxml',
+            outline: [{ name: 'VBox', line: 2 }, { name: 'Label#statusLabel', line: 3 }],
+            lines: [
+              '<span class="syn-tag">&lt;?xml version="1.0" encoding="UTF-8"?&gt;</span>',
+              '<span class="syn-tag">&lt;VBox</span> <span class="syn-attr">alignment</span>=<span class="syn-str">"CENTER"</span> <span class="syn-attr">spacing</span>=<span class="syn-str">"12"</span> <span class="syn-attr">xmlns:fx</span>=<span class="syn-str">"http://javafx.com/fxml"</span><span class="syn-tag">&gt;</span>',
+              '    <span class="syn-tag">&lt;Label</span> <span class="syn-attr">fx:id</span>=<span class="syn-str">"statusLabel"</span> <span class="syn-attr">text</span>=<span class="syn-str">"Hello World"</span> <span class="syn-tag">/&gt;</span>',
+              '<span class="syn-tag">&lt;/VBox&gt;</span>'
+            ]
+          },
+          'README.md': {
+            lang: 'Markdown',
+            breadcrumb: 'README.md',
+            outline: [{ name: '# HelloFX Project', line: 1 }, { name: '## Run', line: 5 }],
+            lines: [
+              '<span class="syn-kw"># HelloFX Project</span>',
+              '',
+              'Simple JavaFX desktop starter running on <span class="syn-str">JavaSE-11</span>.',
+              '',
+              '<span class="syn-cmt">## Run</span>',
+              'Click the green Run button or type <span class="syn-str">run</span> in Terminal.'
+            ]
+          }
+        },
+        paletteCommands: [
+          { label: 'Java: Create Java Project...', tag: 'recently used' },
+          { label: 'Java: Clean Java Language Server Workspace', tag: '' },
+          { label: 'Java: Open Java Language Server Log File', tag: '' },
+          { label: 'Java: Help Center', tag: '' },
+          { label: 'Java: Configure Java Runtime', tag: '' },
+          { label: 'Java: Configure Classpath', tag: '' },
+          { label: 'Java: Tips for Beginners', tag: '' },
+          { label: 'Java: Open Java Formatter Settings with Preview', tag: '' },
+          { label: 'Java: New Java Class', tag: '' },
+          { label: 'Preferences: Cycle Color Theme', tag: 'theme' }
+        ]
+      };
+
+      // ================== HELPERS ==================
+      function escapeHtml(str) {
+        return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      }
+      function escapeAttr(str) {
+        return escapeHtml(str).replace(/"/g, '&quot;');
+      }
+      function copyText(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); } catch (e) {}
+          ta.remove();
+        }
+      }
+      function showToast(msg) {
+        const el = document.getElementById('app-toast');
+        el.textContent = msg;
+        el.classList.remove('opacity-0', 'translate-y-2');
+        el.classList.add('opacity-100', 'translate-y-0');
+        clearTimeout(el._t);
+        el._t = setTimeout(() => {
+          el.classList.add('opacity-0', 'translate-y-2');
+          el.classList.remove('opacity-100', 'translate-y-0');
+        }, 2200);
+      }
+
+      function switchInterface(mode) {
+        state.activeInterface = mode;
+        document.getElementById('interface-chat').classList.toggle('active', mode === 'chat');
+        document.getElementById('interface-agent').classList.toggle('active', mode === 'agent');
+        document.getElementById('interface-code').classList.toggle('active', mode === 'code');
+        lucide.createIcons();
+      }
+      document.querySelectorAll('[data-switch-mode]').forEach(btn => {
+        btn.addEventListener('click', () => switchInterface(btn.dataset.switchMode));
+      });
+
+      // ================== CHAT INTERFACE LOGIC ==================
+      function renderChatHistory(filter = '') {
+        const list = document.getElementById('chat-history-list');
+        const q = filter.trim().toLowerCase();
+        const items = state.chatHistory.filter(c => !q || c.title.toLowerCase().includes(q));
+        list.innerHTML = items.map(c => `
+          <button data-chat-id="${c.id}" class="chat-hist-item chat-nav-hover w-full px-3 py-2 rounded-full text-left truncate transition-colors ${state.activeChatId === c.id && state.chatSubView === 'thread' ? 'bg-[#e9eef6] font-medium' : ''}" dir="rtl">
+            ${c.title}
+          </button>
+        `).join('');
+        list.querySelectorAll('.chat-hist-item').forEach(btn => {
+          btn.addEventListener('click', () => {
+            openChatThread(btn.dataset.chatId);
+            closeMobileSidebar();
+          });
+        });
+      }
+
+      function renderNanoBanana() {
+        const grid = document.getElementById('nano-banana-grid');
+        grid.innerHTML = state.nanoStyles.map(s => `
+          <button data-style="${s.name}" class="nano-card group relative aspect-[3/4] rounded-2xl bg-gradient-to-br ${s.grad} p-3 flex flex-col justify-between overflow-hidden shadow-sm hover:scale-[1.02] transition text-left">
+            <span class="text-3xl">${s.icon}</span>
+            <span class="text-xs font-semibold leading-tight drop-shadow-sm">${s.name}</span>
+          </button>
+        `).join('');
+        grid.querySelectorAll('.nano-card').forEach(card => {
+          card.addEventListener('click', () => {
+            const inp = document.getElementById('chat-input');
+            inp.value = `Crée une image dans le style ${card.dataset.style} : `;
+            inp.focus();
+            updateChatSendIcon();
+          });
+        });
+      }
+
+      function setChatSubView(view) {
+        state.chatSubView = view;
+        ['home', 'thread', 'library', 'images', 'settings'].forEach(v => {
+          document.getElementById(`chat-view-${v}`).classList.toggle('hidden', v !== view);
+        });
+        const mainArea = document.getElementById('chat-main-area');
+        mainArea.classList.toggle('gemini-sky-bg', view === 'home' || view === 'images');
+        document.getElementById('chat-bottom-bar').classList.toggle('hidden', view === 'library' || view === 'settings');
+        document.getElementById('chat-top-header').classList.toggle('hidden', view === 'settings');
+        document.getElementById('chat-mode-switcher').classList.toggle('hidden', view !== 'home');
+        document.querySelectorAll('.chat-nav-btn').forEach(btn => {
+          const active = btn.dataset.chatNav === view;
+          btn.classList.toggle('bg-[#e9eef6]', active);
+          btn.classList.toggle('chat-nav-active', active);
+          btn.classList.toggle('font-medium', active);
+        });
+        renderChatHistory(document.getElementById('chat-search-input').value);
+        lucide.createIcons();
+      }
+
+      function openChatThread(chatId) {
+        state.activeChatId = chatId;
+        setChatSubView('thread');
+        renderMessages();
+      }
+
+      function renderMessages() {
+        const container = document.getElementById('chat-messages-container');
+        const thread = state.chatHistory.find(c => c.id === state.activeChatId);
+        if (!thread) return;
+        container.innerHTML = thread.messages.map((m, idx) => {
+          if (m.role === 'user') {
+            return `<div class="flex justify-end"><div class="user-bubble-el max-w-[75%] px-5 py-3 rounded-3xl bg-[#f0eff4] text-[15px] leading-relaxed" dir="auto">${escapeHtml(m.text)}</div></div>`;
+          }
+          if (m.loading) {
+            return `<div class="flex items-center gap-1.5 py-2 px-1"><span class="w-2 h-2 rounded-full bg-blue-500 typing-dot"></span><span class="w-2 h-2 rounded-full bg-purple-500 typing-dot"></span><span class="w-2 h-2 rounded-full bg-gray-600 typing-dot"></span></div>`;
+          }
+          return `
+            <div class="space-y-3">
+              <div class="text-[15.5px] leading-relaxed" dir="auto">${escapeHtml(m.text)}</div>
+              <div class="flex items-center justify-between text-gray-600 pt-1">
+                <div class="flex items-center gap-1">
+                  <button class="msg-action p-2 rounded-full hover:bg-gray-100" data-action="J'aime enregistré"><i data-lucide="thumbs-up" class="w-4 h-4"></i></button>
+                  <button class="msg-action p-2 rounded-full hover:bg-gray-100" data-action="Commentaire enregistré"><i data-lucide="thumbs-down" class="w-4 h-4"></i></button>
+                  <button class="msg-regen p-2 rounded-full hover:bg-gray-100" data-idx="${idx}"><i data-lucide="rotate-ccw" class="w-4 h-4"></i></button>
+                  <button class="msg-action p-2 rounded-full hover:bg-gray-100" data-action="Lien copié"><i data-lucide="share-2" class="w-4 h-4"></i></button>
+                  <button class="msg-copy p-2 rounded-full hover:bg-gray-100" data-text="${escapeAttr(m.text)}"><i data-lucide="copy" class="w-4 h-4"></i></button>
+                </div>
+                <button class="msg-action p-2 rounded-full hover:bg-gray-100" data-action="Lecture vocale"><i data-lucide="volume-2" class="w-4 h-4"></i></button>
+              </div>
+              <p class="text-[11.5px] text-gray-500">Gemini est une IA et peut se tromper.</p>
+            </div>
+          `;
+        }).join('');
+        container.querySelectorAll('.msg-action').forEach(b => b.addEventListener('click', () => showToast(b.dataset.action)));
+        container.querySelectorAll('.msg-copy').forEach(b => b.addEventListener('click', () => { copyText(b.dataset.text); showToast('Réponse copiée'); }));
+        container.querySelectorAll('.msg-regen').forEach(b => b.addEventListener('click', () => showToast('Régénération...')));
+        lucide.createIcons();
+        const view = document.getElementById('chat-view-thread');
+        view.scrollTop = view.scrollHeight;
+      }
+
+      function updateChatSendIcon() {
+        const val = document.getElementById('chat-input').value.trim();
+        const icon = document.getElementById('chat-send-icon');
+        icon.setAttribute('data-lucide', state.chatStreaming ? 'square' : val.length > 0 ? 'send-horizontal' : 'audio-lines');
+        lucide.createIcons();
+      }
+
+      document.getElementById('chat-input').addEventListener('input', updateChatSendIcon);
+      document.getElementById('chat-input-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (state.chatStreaming) {
+          clearTimeout(state.chatStreamTimer);
+          state.chatStreaming = false;
+          const t = state.chatHistory.find(c => c.id === state.activeChatId);
+          if (t) { t.messages = t.messages.filter(m => !m.loading); t.messages.push({ role: 'ai', text: 'Génération interrompue.' }); renderMessages(); }
+          updateChatSendIcon();
+          return;
+        }
+        const input = document.getElementById('chat-input');
+        const text = input.value.trim();
+        if (!text) { showToast('Mode vocal prêt'); return; }
+        if (state.chatSubView !== 'thread' || !state.activeChatId) {
+          const newId = 'c' + Date.now();
+          state.chatHistory.unshift({ id: newId, title: text.slice(0, 32), messages: [] });
+          state.activeChatId = newId;
+        }
+        const thread = state.chatHistory.find(c => c.id === state.activeChatId);
+        thread.messages.push({ role: 'user', text });
+        thread.messages.push({ role: 'ai', loading: true });
+        input.value = '';
+        state.chatStreaming = true;
+        setChatSubView('thread');
+        renderMessages();
+        updateChatSendIcon();
+        state.chatStreamTimer = setTimeout(() => {
+          state.chatStreaming = false;
+          thread.messages = thread.messages.filter(m => !m.loading);
+          const isAr = /[\u0600-\u06FF]/.test(text);
+          thread.messages.push({ role: 'ai', text: isAr ? 'أهلاً بك! تم استلام رسالتك بنجاح. كيف يمكنني مساعدتك أكثر؟' : `Réponse de Gemini ${state.chatModel} concernant « ${text} ».` });
+          renderMessages();
+          updateChatSendIcon();
+        }, 800);
+      });
+
+      function openMobileSidebar() { document.getElementById('chat-sidebar').classList.remove('-translate-x-full'); document.getElementById('chat-mobile-backdrop').classList.remove('hidden'); }
+      function closeMobileSidebar() { document.getElementById('chat-sidebar').classList.add('-translate-x-full'); document.getElementById('chat-mobile-backdrop').classList.add('hidden'); }
+      document.getElementById('chat-sidebar-open-btn').addEventListener('click', openMobileSidebar);
+      document.getElementById('chat-mobile-backdrop').addEventListener('click', closeMobileSidebar);
+      document.getElementById('chat-sidebar-close-btn').addEventListener('click', () => {
+        if (window.innerWidth < 768) closeMobileSidebar();
+        else { document.getElementById('chat-sidebar').classList.add('hidden'); document.getElementById('chat-sidebar-desktop-toggle').classList.remove('hidden'); }
+      });
+      document.getElementById('chat-sidebar-desktop-toggle').addEventListener('click', () => {
+        document.getElementById('chat-sidebar').classList.remove('hidden');
+        document.getElementById('chat-sidebar-desktop-toggle').classList.add('hidden');
+      });
+      document.querySelectorAll('.chat-nav-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const nav = btn.dataset.chatNav;
+          if (nav === 'home') { state.activeChatId = null; setChatSubView('home'); }
+          else if (nav === 'library' || nav === 'images') setChatSubView(nav);
+          else showToast(`Section ${nav} ouverte`);
+          closeMobileSidebar();
+        });
+      });
+      document.getElementById('chat-nav-more-btn').addEventListener('click', () => showToast('Plus d\'outils Gemini'));
+      document.getElementById('chat-lib-more-btn').addEventListener('click', () => showToast('Tous les documents'));
+      document.getElementById('chat-upgrade-sidebar-btn').addEventListener('click', () => showToast('Forfait Gemini Advanced actif'));
+      document.getElementById('chat-upgrade-top-btn').addEventListener('click', () => showToast('Forfait Gemini Advanced actif'));
+      document.querySelectorAll('.chat-notebook-item').forEach(b => b.addEventListener('click', () => showToast(`Notebook : ${b.dataset.notebook}`)));
+      document.querySelectorAll('.chat-setting-row').forEach(b => b.addEventListener('click', () => showToast(b.dataset.msg)));
+      document.getElementById('chat-search-btn').addEventListener('click', () => {
+        const box = document.getElementById('chat-search-box');
+        box.classList.toggle('hidden');
+        if (!box.classList.contains('hidden')) document.getElementById('chat-search-input').focus();
+      });
+      document.getElementById('chat-search-input').addEventListener('input', (e) => renderChatHistory(e.target.value));
+      document.getElementById('chat-settings-btn').addEventListener('click', () => { setChatSubView('settings'); closeMobileSidebar(); });
+      document.getElementById('chat-settings-back-btn').addEventListener('click', () => setChatSubView('home'));
+      document.getElementById('settings-go-agent-btn').addEventListener('click', () => switchInterface('agent'));
+      document.getElementById('chat-theme-select').addEventListener('change', (e) => {
+        const isDark = e.target.value === 'dark';
+        document.getElementById('interface-chat').classList.toggle('gemini-dark', isDark);
+        showToast(isDark ? 'Thème sombre activé' : 'Thème clair activé');
+      });
+      document.getElementById('chat-model-btn').addEventListener('click', () => document.getElementById('chat-model-menu').classList.toggle('hidden'));
+      document.querySelectorAll('.chat-model-opt').forEach(opt => {
+        opt.addEventListener('click', () => {
+          state.chatModel = opt.dataset.model;
+          document.getElementById('chat-model-label').textContent = state.chatModel;
+          document.getElementById('chat-model-menu').classList.add('hidden');
+          showToast(`Modèle : Gemini ${state.chatModel}`);
+        });
+      });
+      document.getElementById('chat-add-notebook-btn').addEventListener('click', () => showToast('Nouveau notebook créé'));
+      document.getElementById('chat-plus-btn').addEventListener('click', () => showToast('Joindre un fichier'));
+      document.getElementById('chat-mic-btn').addEventListener('click', () => showToast('Microphone prêt'));
+      document.getElementById('chat-temp-btn').addEventListener('click', () => { state.activeChatId = null; setChatSubView('home'); showToast('Discussion temporaire activée'); });
+
+      // ================== AGENT WORKSPACE LOGIC ==================
+      function setAgentView(viewName) {
+        document.getElementById('agent-view-home').classList.toggle('hidden', viewName !== 'home');
+        document.getElementById('agent-view-run').classList.toggle('hidden', viewName !== 'run');
+        const mainArea = document.getElementById('agent-main-area');
+        if (viewName === 'run') {
+          mainArea.classList.remove('agent-purple-sky-bg');
+          mainArea.style.backgroundColor = '#f2f5fa';
+        } else {
+          mainArea.style.backgroundColor = '';
+          mainArea.classList.add('agent-purple-sky-bg');
+        }
+      }
+
+      function renderAgentTasks(filterText = '') {
+        const list = document.getElementById('agent-tasks-list');
+        const q = filterText.trim().toLowerCase();
+        const items = state.agentTasks.filter(t => !q || t.title.toLowerCase().includes(q));
+        list.innerHTML = items.map(t => `
+          <button data-task-id="${t.id}" class="agent-task-item w-full flex items-center gap-2 px-3 py-2 rounded-full hover:bg-gray-200/60 text-left transition ${state.activeAgentTaskId === t.id ? 'bg-[#e9eef6] font-medium' : ''}">
+            ${t.status === 'running'
+              ? '<i data-lucide="loader-2" class="w-3.5 h-3.5 text-purple-600 spin-slow shrink-0"></i>'
+              : '<i data-lucide="terminal" class="w-3.5 h-3.5 text-gray-500 shrink-0"></i>'}
+            <span class="truncate">${escapeHtml(t.title)}</span>
+          </button>
+        `).join('');
+        list.querySelectorAll('.agent-task-item').forEach(btn => {
+          btn.addEventListener('click', () => openAgentTask(btn.dataset.taskId));
+        });
+        lucide.createIcons();
+      }
+
+      function buildAgentTimeline(task) {
+        if (task.timeline && task.timeline.length) return task.timeline;
+        const isAr = /[\u0600-\u06FF]/.test(task.title);
+        if (isAr) {
+          return [
+            { type: 'speech', text: `سأبدأ أولاً بفحص بيئة العمل وتحليل متطلبات المهمة: « ${task.title} ».` },
+            { type: 'tool', icon: 'search', name: 'workspace.scan', arg: 'src/ & config.json', status: 'done', time: '0.3s' },
+            { type: 'speech', text: 'تم العثور على الملفات الأساسية. سأقوم الآن بقراءة الإعدادات وتجهيز خطة التنفيذ.' },
+            { type: 'tool', icon: 'file-text', name: 'file.read', arg: 'package.json · 42 lines', status: 'done', time: '0.2s' },
+            { type: 'speech', text: 'الاعتماديات جاهزة. سأنتقل الآن إلى التيرمينال لتشغيل الاختبارات وبناء المعاينة الحية.' },
+            { type: 'tool', icon: 'terminal', name: 'bash.exec', arg: 'npm run build && npm test', status: task.status === 'running' ? 'running' : 'done', time: '1.4s' },
+            { type: 'speech', text: 'تم تنفيذ جميع الخطوات بنجاح بدون أخطاء! يمكنك معاينة النتيجة أو متابعة السجل في التيرمينال على اليمين.' }
+          ];
+        }
+        return [
+          { type: 'speech', text: `I'll start by scanning the workspace and analyzing the requirements for "${task.title}".` },
+          { type: 'tool', icon: 'search', name: 'workspace.scan', arg: 'src/ & config.json', status: 'done', time: '0.3s' },
+          { type: 'speech', text: 'Found the core modules. Let me inspect the configuration and verify dependencies before making edits.' },
+          { type: 'tool', icon: 'file-text', name: 'file.read', arg: 'package.json · 42 lines', status: 'done', time: '0.2s' },
+          { type: 'speech', text: 'Dependencies look clean. Now I will run the build and verification suite inside the sandbox terminal.' },
+          { type: 'tool', icon: 'terminal', name: 'bash.exec', arg: 'npm run build && npm test', status: task.status === 'running' ? 'running' : 'done', time: '1.4s' },
+          { type: 'speech', text: 'All checks passed and the live preview is up on port 3000. Let me know if you want any refinements.' }
+        ];
+      }
+
+      function renderTimelineItems(items, limitCount) {
+        const slice = limitCount !== undefined ? items.slice(0, limitCount) : items;
+        return slice.map(item => {
+          if (item.type === 'speech') {
+            return `<div class="text-[13.5px] leading-relaxed text-gray-800" dir="auto">${escapeHtml(item.text)}</div>`;
+          }
+          const isRunning = item.status === 'running';
+          return `
+            <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-purple-50/80 border border-purple-200/70 text-xs">
+              <div class="flex items-center gap-2 min-w-0">
+                ${isRunning
+                  ? '<i data-lucide="loader-2" class="w-3.5 h-3.5 text-purple-600 spin-slow shrink-0"></i>'
+                  : `<i data-lucide="${item.icon || 'wrench'}" class="w-3.5 h-3.5 text-purple-600 shrink-0"></i>`}
+                <span class="font-semibold text-purple-900 code-mono">${escapeHtml(item.name)}</span>
+                <span class="text-gray-500 truncate code-mono">${escapeHtml(item.arg)}</span>
+              </div>
+              <span class="text-[11px] font-medium ${isRunning ? 'text-purple-600' : 'text-emerald-600'} shrink-0">
+                ${isRunning ? 'Running...' : '✓ ' + item.time}
+              </span>
+            </div>
+          `;
+        }).join('');
+      }
+
+      function openAgentTask(taskId, streamLive = false) {
+        state.activeAgentTaskId = taskId;
+        const task = state.agentTasks.find(t => t.id === taskId);
+        if (!task) return;
+        setAgentView('run');
+        document.getElementById('agent-right-panel').classList.remove('hidden');
+        document.getElementById('agent-run-title').textContent = task.title;
+        document.getElementById('agent-preview-title').textContent = task.title;
+
+        const timeline = buildAgentTimeline(task);
+        const container = document.getElementById('agent-steps-container');
+        const term = document.getElementById('agent-comp-terminal');
+        const badge = document.getElementById('agent-run-badge');
+
+        if (!streamLive) {
+          badge.textContent = task.status === 'running' ? 'Running' : 'Completed';
+          badge.className = task.status === 'running'
+            ? 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-purple-100 text-purple-800'
+            : 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-800';
+          container.innerHTML = renderTimelineItems(timeline);
+          term.innerHTML = task.logs.map(l => `<div>${escapeHtml(l)}</div>`).join('');
+          renderAgentTasks(document.getElementById('agent-search-input').value);
+          return;
+        }
+
+        // Stream step-by-step: Speech -> Tool -> Speech -> Tool -> Terminal -> Speech
+        clearInterval(state._agentStreamInterval);
+        task.status = 'running';
+        badge.textContent = 'Running';
+        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-purple-100 text-purple-800';
+        let step = 1;
+        container.innerHTML = renderTimelineItems(timeline, step);
+        term.innerHTML = `<div class="text-purple-300">$ agent-init --task "${escapeHtml(task.title)}"</div>`;
+        renderAgentTasks(document.getElementById('agent-search-input').value);
+
+        state._agentStreamInterval = setInterval(() => {
+          step++;
+          if (step <= timeline.length) {
+            const cur = timeline[step - 1];
+            if (cur.type === 'tool') {
+              term.innerHTML += `<div class="text-sky-300">$ ${escapeHtml(cur.name)} ${escapeHtml(cur.arg)}</div>`;
+              if (cur.name === 'bash.exec') {
+                term.innerHTML += '<div class="text-emerald-300">→ Building production bundle &amp; running 6 tests...</div>';
+              }
+              term.scrollTop = term.scrollHeight;
+            }
+            container.innerHTML = renderTimelineItems(timeline, step);
+            lucide.createIcons();
+            const runView = document.getElementById('agent-view-run');
+            runView.scrollTop = runView.scrollHeight;
+          } else {
+            clearInterval(state._agentStreamInterval);
+            task.status = 'done';
+            timeline.forEach(x => { if (x.type === 'tool') x.status = 'done'; });
+            container.innerHTML = renderTimelineItems(timeline);
+            term.innerHTML += '<div class="text-emerald-400 font-semibold">✓ All 6 checks passed. Live preview ready on :3000</div>';
+            badge.textContent = 'Completed';
+            badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-800';
+            renderAgentTasks(document.getElementById('agent-search-input').value);
+          }
+        }, 650);
+      }
+
+      document.getElementById('agent-new-task-btn').addEventListener('click', () => {
+        state.activeAgentTaskId = null;
+        setAgentView('home');
+        renderAgentTasks();
+      });
+      document.getElementById('agent-agents-nav-btn').addEventListener('click', () => {
+        if (state.agentTasks.length) openAgentTask(state.agentTasks[0].id);
+      });
+      document.getElementById('agent-library-nav-btn').addEventListener('click', () => {
+        switchInterface('chat');
+        setChatSubView('library');
+      });
+      document.getElementById('agent-search-tasks-btn').addEventListener('click', () => {
+        const box = document.getElementById('agent-search-box');
+        box.classList.toggle('hidden');
+        if (!box.classList.contains('hidden')) document.getElementById('agent-search-input').focus();
+      });
+      document.getElementById('agent-search-input').addEventListener('input', (e) => renderAgentTasks(e.target.value));
+      document.getElementById('agent-sidebar-toggle').addEventListener('click', () => {
+        document.getElementById('agent-sidebar').classList.add('hidden');
+        document.getElementById('agent-sidebar').classList.remove('md:flex');
+        document.getElementById('agent-sidebar-reopen').classList.remove('hidden');
+      });
+      document.getElementById('agent-sidebar-reopen').addEventListener('click', () => {
+        document.getElementById('agent-sidebar').classList.remove('hidden');
+        document.getElementById('agent-sidebar').classList.add('md:flex');
+        document.getElementById('agent-sidebar-reopen').classList.add('hidden');
+      });
+      document.getElementById('agent-add-project-btn').addEventListener('click', () => showToast('Nouveau notebook Agent créé'));
+      document.getElementById('agent-model-btn').addEventListener('click', () => document.getElementById('agent-model-menu').classList.toggle('hidden'));
+      document.querySelectorAll('.agent-model-opt').forEach(opt => {
+        opt.addEventListener('click', () => {
+          document.getElementById('agent-model-label').textContent = opt.dataset.agentModel;
+          document.getElementById('agent-model-menu').classList.add('hidden');
+          showToast(`Mode : ${opt.dataset.agentModel}`);
+        });
+      });
+      document.getElementById('agent-task-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const inp = document.getElementById('agent-task-input');
+        const val = inp.value.trim();
+        if (!val) return;
+        const id = 't' + Date.now();
+        const newTask = {
+          id, title: val, status: 'running',
+          steps: [
+            { label: 'Planification de la tâche autonome', tool: 'planner.init', time: '0.4s', done: true },
+            { label: 'Exécution dans le terminal sandbox', tool: 'sandbox.exec', time: 'running', done: false },
+            { label: 'Vérification finale des résultats', tool: 'verify.run', time: 'pending', done: false }
+          ],
+          logs: [`$ agent-run --task "${val}"`, '-> Initialisation du conteneur isolé...', '-> Exécution des commandes en cours...']
+        };
+        state.agentTasks.unshift(newTask);
+        inp.value = '';
+        openAgentTask(id, true);
+      });
+      document.getElementById('agent-replay-btn').addEventListener('click', () => { if (state.activeAgentTaskId) openAgentTask(state.activeAgentTaskId, true); });
+      document.getElementById('agent-copy-res-btn').addEventListener('click', () => showToast('Résumé copié'));
+      document.getElementById('agent-create-pr-btn').addEventListener('click', () => showToast('Pull Request #42 créée'));
+      document.getElementById('agent-preview-refresh').addEventListener('click', () => showToast('Preview actualisée'));
+      document.getElementById('agent-preview-close').addEventListener('click', () => document.getElementById('agent-right-panel').classList.add('hidden'));
+      document.querySelectorAll('.agent-rtab').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const t = btn.dataset.agentRtab;
+          document.querySelectorAll('.agent-rtab').forEach(b => {
+            const act = b.dataset.agentRtab === t;
+            b.classList.toggle('bg-purple-600/30', act);
+            b.classList.toggle('text-purple-200', act);
+            b.classList.toggle('text-gray-400', !act);
+          });
+          document.getElementById('agent-comp-terminal').classList.toggle('hidden', t !== 'terminal');
+          document.getElementById('agent-comp-preview').classList.toggle('hidden', t !== 'preview');
+        });
+      });
+      document.getElementById('agent-steer-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const inp = document.getElementById('agent-steer-input');
+        const txt = inp.value.trim();
+        if (!txt || !state.activeAgentTaskId) return;
+        const t = state.agentTasks.find(x => x.id === state.activeAgentTaskId);
+        if (t) {
+          t.steps.push({ label: txt, tool: 'agent.steer', time: '0.7s', done: true });
+          t.logs.push(`$ steer "${txt}"`, '✓ Instruction appliquée.');
+          openAgentTask(t.id);
+        }
+        inp.value = '';
+      });
+      document.querySelectorAll('#agent-view-run [data-switch-mode]').forEach(btn => {
+        btn.addEventListener('click', () => switchInterface(btn.dataset.switchMode));
+      });
+      document.getElementById('agent-attach-btn').addEventListener('click', () => showToast('Joindre un fichier'));
+      document.getElementById('agent-mic-btn').addEventListener('click', () => showToast('Microphone prêt'));
+      document.getElementById('agent-notif-btn').addEventListener('click', () => { state.activeAgentTaskId = null; setAgentView('home'); showToast('Discussion temporaire'); });
+      document.getElementById('agent-dock-settings').addEventListener('click', () => { switchInterface('chat'); setChatSubView('settings'); });
+
+      // ================== CODE (VS CODE) IDE LOGIC ==================
+      function renderCodeTabs() {
+        const bar = document.getElementById('code-tabs-bar');
+        bar.innerHTML = state.openCodeTabs.map(name => {
+          const active = name === state.activeCodeFile;
+          return `
+            <div data-tab="${name}" class="code-tab-el h-full px-3 flex items-center gap-2 text-[12.5px] border-r border-[#1e1e1e] cursor-pointer ${active ? 'bg-[#1e1e1e] text-white border-t border-t-[#007acc]' : 'bg-[#2d2d2d] text-gray-400 hover:bg-[#2a2d2e]'}">
+              <span class="text-[#e34c26] font-bold text-[11px]">${name.endsWith('.java') ? 'J' : name.endsWith('.fxml') ? '◈' : 'ⓘ'}</span>
+              <span>${name}</span>
+              <button data-close-tab="${name}" class="code-close-tab hover:bg-white/15 rounded p-0.5 text-[11px]">×</button>
+            </div>
+          `;
+        }).join('');
+        bar.querySelectorAll('.code-tab-el').forEach(tab => {
+          tab.addEventListener('click', (e) => { if (!e.target.classList.contains('code-close-tab')) openCodeFile(tab.dataset.tab); });
+        });
+        bar.querySelectorAll('.code-close-tab').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const name = btn.dataset.closeTab;
+            if (state.openCodeTabs.length <= 1) return;
+            state.openCodeTabs = state.openCodeTabs.filter(t => t !== name);
+            if (state.activeCodeFile === name) state.activeCodeFile = state.openCodeTabs[0];
+            openCodeFile(state.activeCodeFile);
+          });
+        });
+      }
+
+      function openCodeFile(filename, highlightLine = null) {
+        if (!state.codeFiles[filename]) return;
+        state.activeCodeFile = filename;
+        if (!state.openCodeTabs.includes(filename)) state.openCodeTabs.push(filename);
+        if (highlightLine) state.selectedCodeLine = highlightLine;
+
+        const file = state.codeFiles[filename];
+        document.getElementById('code-window-title').textContent = `${filename} - HelloFX - Visual Studio Code`;
+        document.getElementById('code-breadcrumb').innerHTML = file.breadcrumb.split(' › ').map((p, i, arr) =>
+          i === arr.length - 1 ? `<span class="text-gray-200">${p}</span>` : `<span>${p}</span><span>›</span>`
+        ).join('');
+        document.getElementById('code-status-lang').textContent = file.lang;
+
+        document.getElementById('code-lines-table').innerHTML = file.lines.map((line, i) => {
+          const ln = i + 1;
+          const isSel = ln === state.selectedCodeLine;
+          return `
+            <tr data-line="${ln}" class="code-line-row cursor-text ${isSel ? 'bg-white/[0.07]' : 'hover:bg-white/[0.03]'}">
+              <td class="w-11 pr-4 text-right text-[#858585] select-none">${ln}</td>
+              <td class="whitespace-pre text-[#d4d4d4]">${line || ' '}</td>
+            </tr>
+          `;
+        }).join('');
+
+        document.querySelectorAll('.code-line-row').forEach(row => {
+          row.addEventListener('click', () => {
+            state.selectedCodeLine = Number(row.dataset.line);
+            document.getElementById('code-cursor-pos').textContent = `Ln ${state.selectedCodeLine}, Col 1`;
+            openCodeFile(state.activeCodeFile, state.selectedCodeLine);
+          });
+        });
+
+        document.getElementById('code-outline-list').innerHTML = file.outline.map(o => `
+          <button data-goto="${o.line}" class="code-outline-btn w-full text-left px-2 py-0.5 rounded hover:bg-[#2a2d2e] flex items-center justify-between">
+            <span>${o.name}</span><span class="text-gray-500">:${o.line}</span>
+          </button>
+        `).join('');
+        document.querySelectorAll('.code-outline-btn').forEach(b => {
+          b.addEventListener('click', () => openCodeFile(state.activeCodeFile, Number(b.dataset.goto)));
+        });
+
+        document.querySelectorAll('.code-file-btn').forEach(b => {
+          const isAct = b.dataset.codeFile === filename;
+          b.classList.toggle('bg-[#37373d]', isAct);
+          b.classList.toggle('text-white', isAct);
+        });
+        renderCodeTabs();
+      }
+
+      document.querySelectorAll('.code-file-btn').forEach(btn => {
+        btn.addEventListener('click', () => openCodeFile(btn.dataset.codeFile));
+      });
+
+      // Activity Bar Switching
+      document.querySelectorAll('.code-act-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const act = btn.dataset.activity;
+          document.querySelectorAll('.code-act-btn').forEach(b => {
+            const on = b.dataset.activity === act;
+            b.classList.toggle('border-white', on);
+            b.classList.toggle('text-white', on);
+            b.classList.toggle('border-transparent', !on);
+            b.classList.toggle('text-gray-400', !on);
+          });
+          ['explorer', 'search', 'git', 'debug', 'extensions'].forEach(p => {
+            document.getElementById(`code-panel-${p}`).classList.toggle('hidden', p !== act);
+          });
+        });
+      });
+
+      // Global Search across files
+      document.getElementById('code-global-search-input').addEventListener('input', (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        const box = document.getElementById('code-global-search-results');
+        if (!q) { box.innerHTML = '<div class="text-gray-500">Type a keyword (e.g. Stage, FXML, Hello)</div>'; return; }
+        const matches = [];
+        Object.entries(state.codeFiles).forEach(([fname, fobj]) => {
+          fobj.lines.forEach((raw, i) => {
+            const plain = raw.replace(/<[^>]+>/g, '');
+            if (plain.toLowerCase().includes(q)) matches.push({ fname, line: i + 1, text: plain.trim() });
+          });
+        });
+        box.innerHTML = matches.length
+          ? matches.map(m => `<button data-f="${m.fname}" data-l="${m.line}" class="code-search-hit w-full text-left p-1.5 rounded hover:bg-[#2a2d2e] block"><div class="text-[#9cdcfe] font-medium">${m.fname}:${m.line}</div><div class="truncate text-gray-400">${escapeHtml(m.text)}</div></button>`).join('')
+          : '<div class="text-gray-500">No results found.</div>';
+        box.querySelectorAll('.code-search-hit').forEach(b => b.addEventListener('click', () => openCodeFile(b.dataset.f, Number(b.dataset.l))));
+      });
+
+      // Git Commit
+      document.getElementById('code-git-commit-btn').addEventListener('click', () => {
+        const msg = document.getElementById('code-git-msg').value.trim();
+        if (!msg) { showToast('Enter a commit message'); return; }
+        document.getElementById('code-git-msg').value = '';
+        showToast(`Committed to main: "${msg}"`);
+      });
+
+      // Theme cycling
+      function cycleVscTheme() {
+        const root = document.getElementById('interface-code');
+        state.vscThemes.forEach(t => { if (t.cls) root.classList.remove(t.cls); });
+        state.vscThemeIdx = (state.vscThemeIdx + 1) % state.vscThemes.length;
+        const next = state.vscThemes[state.vscThemeIdx];
+        if (next.cls) root.classList.add(next.cls);
+        document.getElementById('code-theme-badge').textContent = next.name;
+        showToast(`Color Theme: ${next.name}`);
+      }
+      document.getElementById('code-theme-badge').addEventListener('click', cycleVscTheme);
+      document.getElementById('code-view-theme-btn').addEventListener('click', cycleVscTheme);
+
+      // AI Assist Panel
+      document.getElementById('code-toggle-ai-btn').addEventListener('click', () => document.getElementById('code-ai-panel').classList.toggle('hidden'));
+      document.getElementById('code-close-ai-btn').addEventListener('click', () => document.getElementById('code-ai-panel').classList.add('hidden'));
+      function askCodeAi(q) {
+        const box = document.getElementById('code-ai-messages');
+        box.innerHTML += `<div class="p-2 rounded bg-[#04395e] text-white">${escapeHtml(q)}</div>`;
+        box.innerHTML += `<div class="p-2 rounded bg-[#1e1e1e] border border-[#333]"><span class="text-[#4ec9b0]">${state.activeCodeFile}</span>: JavaFX entry point loads <code>hellofx.fxml</code> onto a 400×300 Stage cleanly with zero warnings.</div>`;
+        box.scrollTop = box.scrollHeight;
+      }
+      document.querySelectorAll('.code-ai-quick').forEach(b => b.addEventListener('click', () => askCodeAi(b.dataset.aiCmd)));
+      document.getElementById('code-ai-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const inp = document.getElementById('code-ai-input');
+        if (!inp.value.trim()) return;
+        askCodeAi(inp.value.trim());
+        inp.value = '';
+      });
+
+      // Command Palette
+      function renderPalette(query = '') {
+        const list = document.getElementById('code-palette-list');
+        const q = query.replace(/^>java:\s*/i, '').trim().toLowerCase();
+        const items = state.paletteCommands.filter(c => !q || c.label.toLowerCase().includes(q));
+        list.innerHTML = items.map((c, idx) => `
+          <button class="palette-item w-full px-3 py-1.5 flex items-center justify-between text-left ${idx === 0 ? 'bg-[#04395e] text-white' : 'text-gray-300 hover:bg-[#2a2d2e]'}">
+            <span>${c.label}</span>
+            ${c.tag ? `<span class="text-[11px] text-gray-300 flex items-center gap-1.5">${c.tag} <i data-lucide="settings" class="w-3 h-3"></i></span>` : ''}
+          </button>
+        `).join('');
+        list.querySelectorAll('.palette-item').forEach(b => {
+          b.addEventListener('click', () => {
+            const lbl = b.querySelector('span').textContent;
+            toggleCommandPalette(false);
+            if (lbl.includes('Cycle Color Theme')) cycleVscTheme();
+            else showToast(`Executed: ${lbl}`);
+          });
+        });
+        lucide.createIcons();
+      }
+
+      function toggleCommandPalette(force) {
+        const pal = document.getElementById('code-command-palette');
+        const status = document.getElementById('code-status-bar');
+        const show = force !== undefined ? force : pal.classList.contains('hidden');
+        pal.classList.toggle('hidden', !show);
+        status.style.backgroundColor = show ? '#68217a' : '#007acc';
+        if (show) { renderPalette(document.getElementById('code-palette-input').value); document.getElementById('code-palette-input').focus(); }
+      }
+      document.getElementById('code-palette-trigger').addEventListener('click', () => toggleCommandPalette());
+      document.getElementById('code-go-palette-btn').addEventListener('click', () => toggleCommandPalette());
+      document.getElementById('code-gear-btn').addEventListener('click', () => toggleCommandPalette());
+      document.getElementById('code-account-btn').addEventListener('click', () => showToast('Signed in as Anes'));
+      document.getElementById('code-palette-input').addEventListener('input', (e) => renderPalette(e.target.value));
+      document.querySelectorAll('.code-menu-toast').forEach(b => b.addEventListener('click', () => showToast(b.dataset.msg)));
+      document.addEventListener('keydown', (e) => {
+        if (state.activeInterface === 'code' && (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+          e.preventDefault(); toggleCommandPalette();
+        } else if (e.key === 'Escape') toggleCommandPalette(false);
+      });
+
+      // Terminal & Run
+      function appendTerminal(text, cls = 'text-gray-300') {
+        const out = document.getElementById('code-terminal-output');
+        const div = document.createElement('div');
+        div.className = cls;
+        div.textContent = text;
+        out.appendChild(div);
+        out.scrollTop = out.scrollHeight;
+      }
+      function runJavaProject() {
+        document.getElementById('code-terminal-panel').classList.remove('hidden');
+        appendTerminal('PS C:\\HelloFX> javac -d bin src/hellofx/*.java && java -cp bin hellofx.Main', 'text-emerald-400');
+        appendTerminal('[JavaFX] Launching Stage("Hello World", 400x300)...', 'text-sky-300');
+        appendTerminal('Process finished with exit code 0.', 'text-gray-400');
+      }
+      document.getElementById('code-run-btn').addEventListener('click', runJavaProject);
+      document.getElementById('code-run-menu-btn').addEventListener('click', runJavaProject);
+      document.getElementById('code-debug-start-btn').addEventListener('click', runJavaProject);
+      document.getElementById('code-toggle-terminal-btn').addEventListener('click', () => document.getElementById('code-terminal-panel').classList.toggle('hidden'));
+      document.getElementById('code-terminal-menu-btn').addEventListener('click', () => document.getElementById('code-terminal-panel').classList.remove('hidden'));
+      document.getElementById('code-close-terminal-btn').addEventListener('click', () => document.getElementById('code-terminal-panel').classList.add('hidden'));
+      document.querySelectorAll('.code-term-tab').forEach(t => {
+        t.addEventListener('click', () => {
+          document.querySelectorAll('.code-term-tab').forEach(x => {
+            const act = x === t;
+            x.classList.toggle('text-white', act);
+            x.classList.toggle('border-b', act);
+            x.classList.toggle('border-white', act);
+          });
+          if (t.dataset.termTab === 'problems') appendTerminal('[Problems] 0 errors, 0 warnings in workspace.', 'text-sky-300');
+          if (t.dataset.termTab === 'output') appendTerminal('[Output] Java Language Server initialized (JDK 11).', 'text-gray-400');
+        });
+      });
+      document.getElementById('code-terminal-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const inp = document.getElementById('code-terminal-input');
+        const cmd = inp.value.trim();
+        if (!cmd) return;
+        inp.value = '';
+        if (cmd === 'clear') document.getElementById('code-terminal-output').innerHTML = '';
+        else if (cmd === 'run') runJavaProject();
+        else if (cmd === 'ls') { appendTerminal('PS C:\\HelloFX> ls', 'text-emerald-400'); appendTerminal('.vscode   bin   lib   src   README.md'); }
+        else if (cmd === 'git status') { appendTerminal('On branch main — 2 modified files: Main.java, Controller.java', 'text-sky-300'); }
+        else if (cmd === 'help') appendTerminal('Commands: run, ls, git status, clear, help', 'text-sky-300');
+        else { appendTerminal(`PS C:\\HelloFX> ${cmd}`, 'text-emerald-400'); appendTerminal(`Executed '${cmd}' (exit code 0)`); }
+      });
+
+      // ================== INIT ==================
+      renderChatHistory();
+      renderNanoBanana();
+      renderAgentTasks();
+      openCodeFile('Main.java');
+      setChatSubView('home');
+      lucide.createIcons();
+    })();
+  </script>
+</body>
+</html>

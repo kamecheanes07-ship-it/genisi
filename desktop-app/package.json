@@ -10,7 +10,7 @@
     "start": "electron .",
     "dist:win": "electron-builder --win nsis portable",
     "dist:dir": "electron-builder --dir",
-    "test": "node --check main.cjs && node --check preload.cjs && node --check renderer.js && node --test tests/*.test.cjs"
+    "test": "node --check main.cjs && node --check preload.cjs && node --check renderer.js && node --check integration.js && node --test tests/*.test.cjs"
   },
   "devDependencies": {
     "electron": "^45.6.1",
@@ -20,7 +20,7 @@
     "appId": "ai.genisi.desktop",
     "productName": "Genisi Ai",
     "directories": { "output": "release" },
-    "files": ["main.cjs", "preload.cjs", "index.html", "styles.css", "renderer.js", "safety.cjs", "auth.cjs", "assets/**/*", "package.json"],
+    "files": ["main.cjs", "preload.cjs", "index.html", "design.html", "integration.js", "styles.css", "renderer.js", "safety.cjs", "auth.cjs", "assets/**/*", "package.json"],
     "win": { "target": ["nsis", "portable"], "icon": "assets/genisi-icon.png" },
     "nsis": {
       "oneClick": false,

@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('genisi', Object.freeze({
   openWorkspace: () => ipcRenderer.invoke('workspace:open'),
+  chooseWorkspaceFile: () => ipcRenderer.invoke('workspace:choose-file'),
   getWorkspace: () => ipcRenderer.invoke('workspace:current'),
   getFileTree: () => ipcRenderer.invoke('workspace:tree'),
   readFile: (relativePath) => ipcRenderer.invoke('workspace:read', relativePath),
@@ -13,6 +14,7 @@ contextBridge.exposeInMainWorld('genisi', Object.freeze({
   getChatGPTModels: () => ipcRenderer.invoke('chatgpt:models'),
   disconnectChatGPT: () => ipcRenderer.invoke('chatgpt:disconnect'),
   saveProvider: (settings) => ipcRenderer.invoke('provider:save', settings),
+  openModelPage: (url) => ipcRenderer.invoke('models:open-page', url),
   chat: (payload) => ipcRenderer.invoke('provider:chat', payload),
   runCommand: (command) => ipcRenderer.invoke('terminal:run', { command })
 }));

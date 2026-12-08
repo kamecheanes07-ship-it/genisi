@@ -296,6 +296,13 @@ $('#model-open').addEventListener('click', openSettings);
 $('#account-open').addEventListener('click', openSettings);
 $('#account-card').addEventListener('click', openSettings);
 $('#save-provider').addEventListener('click', saveProvider);
+$$('[data-model-url]').forEach((button) => button.addEventListener('click', async () => {
+  if (!hasBridge) return showToast('فتح صفحات النماذج متاح داخل تطبيق Windows.', true);
+  button.disabled = true;
+  try { await window.genisi.openModelPage(button.dataset.modelUrl); }
+  catch (error) { showToast(error.message || 'تعذر فتح صفحة النموذج.', true); }
+  finally { button.disabled = false; }
+}));
 $('#clear-api-key').addEventListener('click', async () => {
   if (!hasBridge) return $('#settings-error').textContent = 'مسح المفتاح متاح في تطبيق Windows.';
   try { state.provider = await window.genisi.saveProvider({ provider: $('#provider-name').value, baseUrl: $('#provider-url').value, model: $('#provider-model').value, apiKey: '', clearApiKey: true }); await loadProvider(); $('#settings-error').textContent = 'تم مسح مفتاح API المحفوظ من هذا الجهاز.'; }

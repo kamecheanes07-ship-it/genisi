@@ -21,4 +21,12 @@ function completionEndpoint(baseUrl) {
   return normalized.endsWith('/chat/completions') ? normalized : `${normalized}/chat/completions`;
 }
 
-module.exports = { isInside, normalizeProviderBaseUrl, completionEndpoint };
+function isAllowedModelPage(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl.length > 300) return false;
+  let url;
+  try { url = new URL(rawUrl); } catch { return false; }
+  if (url.protocol !== 'https:' || url.hostname !== 'huggingface.co' || url.username || url.password || url.search || url.hash) return false;
+  return /^\/(?:spaces\/AnesNT2026\/Genisi-2|AnesNT2026\/(?:Genisi-Codex-Open|Genisi-5-Aether|Genisi-5-Nexus|Genisi-Art-3)|mradermacher\/Genisi-Codex-Open-GGUF)\/?$/.test(url.pathname);
+}
+
+module.exports = { isInside, normalizeProviderBaseUrl, completionEndpoint, isAllowedModelPage };
