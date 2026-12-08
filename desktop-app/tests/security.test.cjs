@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { isInside, normalizeProviderBaseUrl, completionEndpoint, isAllowedModelPage } = require('../safety.cjs');
+const { isInside, normalizeProviderBaseUrl, completionEndpoint, isAllowedModelPage, isSensitiveAgentPath } = require('../safety.cjs');
 
 test('workspace boundary accepts root and its descendants only', () => {
   const root = path.resolve('/workspace/project');
@@ -22,6 +22,13 @@ test('provider URLs only allow http and https without embedded credentials', () 
 test('completion endpoint does not duplicate a user-supplied suffix', () => {
   assert.equal(completionEndpoint('https://api.openai.com/v1'), 'https://api.openai.com/v1/chat/completions');
   assert.equal(completionEndpoint('http://localhost:1234/v1/chat/completions'), 'http://localhost:1234/v1/chat/completions');
+});
+
+test('Agent blocks common secret and private-key files from direct reading', () => {
+  for (const file of ['.env', '.env.local', 'config/.env.production', 'id_rsa', 'user/credentials.json', 'secrets.txt', 'cert.pem', 'private.p12'])
+    assert.equal(isSensitiveAgentPath(file), true, `${file} should be protected`);
+  for (const file of ['.env.example', 'src/config.js', 'README.md', 'src/private-key-help.md'])
+    assert.equal(isSensitiveAgentPath(file), false, `${file} should remain readable`);
 });
 
 test('model library only opens approved Hugging Face pages over HTTPS', () => {

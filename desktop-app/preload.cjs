@@ -1,4 +1,17 @@
 const { contextBridge, ipcRenderer } = require('electron');
+const { randomUUID } = require('node:crypto');
+
+let activeStreamId = '';
+function streamChat(payload, onUpdate) {
+  const requestId = randomUUID(); activeStreamId = requestId;
+  const listener = (_event, update) => { if (update?.requestId === requestId && typeof onUpdate === 'function') onUpdate(update.text || ''); };
+  ipcRenderer.on('provider:stream-update', listener);
+  return ipcRenderer.invoke('provider:chat-stream', { ...payload, requestId }).finally(() => {
+    ipcRenderer.removeListener('provider:stream-update', listener);
+    if (activeStreamId === requestId) activeStreamId = '';
+  });
+}
+function cancelChatStream() { return activeStreamId ? ipcRenderer.invoke('provider:chat-cancel', activeStreamId) : Promise.resolve(false); }
 
 contextBridge.exposeInMainWorld('genisi', Object.freeze({
   openWorkspace: () => ipcRenderer.invoke('workspace:open'),
@@ -16,6 +29,9 @@ contextBridge.exposeInMainWorld('genisi', Object.freeze({
   saveProvider: (settings) => ipcRenderer.invoke('provider:save', settings),
   openModelPage: (url) => ipcRenderer.invoke('models:open-page', url),
   chat: (payload) => ipcRenderer.invoke('provider:chat', payload),
+  chatStream: (payload, onUpdate) => streamChat(payload, onUpdate),
+  cancelChatStream: () => cancelChatStream(),
+  runAgentTool: (payload) => ipcRenderer.invoke('agent:tool', payload),
   refineMediaPrompt: (payload) => ipcRenderer.invoke('media:refine-prompt', payload),
   generateImage: (payload) => ipcRenderer.invoke('media:image-generate', payload),
   submitVideo: (payload) => ipcRenderer.invoke('media:video-submit', payload),

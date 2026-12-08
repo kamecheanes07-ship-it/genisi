@@ -21,6 +21,11 @@ function completionEndpoint(baseUrl) {
   return normalized.endsWith('/chat/completions') ? normalized : `${normalized}/chat/completions`;
 }
 
+function isSensitiveAgentPath(relativePath) {
+  const clean = String(relativePath || '').replace(/\\/g, '/');
+  return /(^|\/)\.env(?:\.(?!example(?:\/|$))[^/]*)?$|(^|\/)(?:id_rsa|id_ed25519|credentials(?:\.[^/]*)?|secrets?(?:\.[^/]*)?)$|\.(?:pem|p12|pfx|key)$/i.test(clean);
+}
+
 function isAllowedModelPage(rawUrl) {
   if (typeof rawUrl !== 'string' || rawUrl.length > 300) return false;
   let url;
@@ -29,4 +34,4 @@ function isAllowedModelPage(rawUrl) {
   return /^\/(?:spaces\/AnesNT2026\/Genisi-2|AnesNT2026\/(?:Genisi-Codex-Open|Genisi-5-Aether|Genisi-5-Nexus|Genisi-Art-3)|mradermacher\/Genisi-Codex-Open-GGUF)\/?$/.test(url.pathname);
 }
 
-module.exports = { isInside, normalizeProviderBaseUrl, completionEndpoint, isAllowedModelPage };
+module.exports = { isInside, normalizeProviderBaseUrl, completionEndpoint, isAllowedModelPage, isSensitiveAgentPath };
