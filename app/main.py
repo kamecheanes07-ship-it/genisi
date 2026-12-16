@@ -169,7 +169,7 @@ def _start_nexus_proxy() -> None:
     global _nexus_proc
     if not NEXUS_AUTO_START or _nexus_proc is not None:
         return
-    proxy_dir = BASE_DIR / "zai-openai-proxy"
+    proxy_dir = Path(__file__).resolve().parent.parent / "zai-openai-proxy"
     pkg_json = proxy_dir / "package.json"
     node_bin = shutil.which("node")
     npm_bin = shutil.which("npm")
