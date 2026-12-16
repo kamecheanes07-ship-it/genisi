@@ -193,8 +193,8 @@ def _start_nexus_proxy() -> None:
             cmd,
             cwd=str(proxy_dir),
             env=sub_env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.STDOUT,
+            stdout=None,
+            stderr=None,
         )
         print(f"[Genisi] Started zai-openai-proxy (pid={_nexus_proc.pid}) -> {NEXUS_BASE_URL} (model={NEXUS_MODEL})")
     except Exception as exc:
