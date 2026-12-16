@@ -1901,9 +1901,7 @@ async def nexus_model_stream(request: Request, payload: dict[str, Any] = Body(..
                 "Authorization": f"Bearer {NEXUS_API_KEY}",
                 "Content-Type": "application/json",
             }
-            req_body: dict[str, Any] = {"model": model_name, "messages": messages, "stream": True}
-            if NEXUS_REASONING_EFFORT:
-                req_body["reasoning_effort"] = NEXUS_REASONING_EFFORT
+            req_body: dict[str, Any] = {"model": model_name, "messages": messages, "stream": True, "enable_thinking": True}
             async with httpx.AsyncClient(timeout=httpx.Timeout(240.0, connect=15.0)) as client:
                 async with client.stream("POST", f"{NEXUS_BASE_URL}/v1/chat/completions", headers=headers, json=req_body) as upstream:
                     if upstream.status_code >= 400:
@@ -1959,9 +1957,7 @@ async def nexus_model_once(request: Request, payload: dict[str, Any] = Body(...)
             "Authorization": f"Bearer {NEXUS_API_KEY}",
             "Content-Type": "application/json",
         }
-        req_body: dict[str, Any] = {"model": model_name, "messages": messages, "stream": False}
-        if NEXUS_REASONING_EFFORT:
-            req_body["reasoning_effort"] = NEXUS_REASONING_EFFORT
+        req_body: dict[str, Any] = {"model": model_name, "messages": messages, "stream": False, "enable_thinking": True}
         async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
             resp = await client.post(f"{NEXUS_BASE_URL}/v1/chat/completions", headers=headers, json=req_body)
             if resp.status_code >= 400:
