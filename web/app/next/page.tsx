@@ -94,6 +94,7 @@ export default function Home() {
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [modelOpen, setModelOpen] = useState(false);
+  const [selectedModel, setSelectedModel] = useState<'atlas' | 'nexus'>('atlas');
   const [modelToast, setModelToast] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [mobileSidebar, setMobileSidebar] = useState(false);
@@ -285,7 +286,7 @@ export default function Home() {
         }
         if (buffer.trim()) processAgentBlock(buffer);
       } else {
-        const response = await fetch(model === 'nexus' ? '/api/models/nexus/stream' : '/api/models/qwen/stream', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ data, endpoint: 'chat_predict' }) });
+        const response = await fetch(selectedModel === 'nexus' ? '/api/models/nexus/stream' : '/api/models/qwen/stream', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ data, endpoint: 'chat_predict' }) });
         if (!response.ok || !response.body) { const err = await response.json().catch(() => ({})); throw new Error(apiError(err, `فشل طلب Atlas (HTTP ${response.status}).`)); }
         const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
         const processBlock = (block: string) => {
@@ -355,8 +356,8 @@ export default function Home() {
       <header className="topbar">
         <div className="top-left"><button className="icon-button mobile-menu" onClick={() => setMobileSidebar(true)} aria-label="فتح القائمة"><Icon name="menu" /></button><div className="mobile-brand"><span className="brand-mark"><Icon name="spark" size={18} /></span><b>Genisi</b></div></div>
         <div className="model-wrap">
-          <button className={`model-trigger ${modelOpen ? 'open' : ''}`} aria-haspopup="listbox" aria-expanded={modelOpen} onClick={() => setModelOpen((value) => !value)}><span className="model-glyph">✦</span><span>Genisi 4 Atlas</span><Icon name="chevron" size={15} /></button>
-          {modelOpen && <><button aria-label="إغلاق قائمة النماذج" className="click-away" onClick={() => setModelOpen(false)} /><div className="model-menu" role="listbox" aria-label="النموذج"><div className="model-menu-heading">اختر النموذج</div>{MODEL_LIST.map((model) => <button key={model.id} className={`model-option ${model.available ? 'selected' : 'locked'}`} role="option" aria-selected={model.id === 'atlas'} aria-disabled={!model.available} onClick={() => { if (!model.available) { setModelToast('هذا النموذج مغلق مؤقتاً إلى حين ربط الخدمة.'); setTimeout(() => setModelToast(''), 2800); } setModelOpen(false); }}><span className="option-icon">{model.available ? model.icon : <Icon name="lock" size={16} />}</span><span className="option-copy"><b>{model.name}</b><small>{model.detail}</small></span>{model.available ? <span className="available-dot" /> : <span className="locked-badge">قريباً</span>}</button>)}</div></>}
+          <button className={`model-trigger ${modelOpen ? 'open' : ''}`} aria-haspopup="listbox" aria-expanded={modelOpen} onClick={() => setModelOpen((value) => !value)}><span className="model-glyph">{selectedModel === 'nexus' ? '⬡' : '✦'}</span><span>{selectedModel === 'nexus' ? 'Genisi 5 Nexus' : 'Genisi 4 Atlas'}</span><Icon name="chevron" size={15} /></button>
+          {modelOpen && <><button aria-label="إغلاق قائمة النماذج" className="click-away" onClick={() => setModelOpen(false)} /><div className="model-menu" role="listbox" aria-label="النموذج"><div className="model-menu-heading">اختر النموذج</div>{MODEL_LIST.map((model) => <button key={model.id} className={`model-option ${model.available ? (model.id === selectedModel ? 'selected' : '') : 'locked'}`} role="option" aria-selected={model.id === selectedModel} aria-disabled={!model.available} onClick={() => { if (!model.available) { setModelToast('هذا النموذج مغلق مؤقتاً إلى حين ربط الخدمة.'); setTimeout(() => setModelToast(''), 2800); } else { setSelectedModel(model.id === 'nexus' ? 'nexus' : 'atlas'); } setModelOpen(false); }}><span className="option-icon">{model.available ? model.icon : <Icon name="lock" size={16} />}</span><span className="option-copy"><b>{model.name}</b><small>{model.detail}</small></span>{model.available ? <span className="available-dot" /> : <span className="locked-badge">قريباً</span>}</button>)}</div></>}
         </div>
         <div className="top-actions"><button className="icon-button desktop-search" title="بحث في المحادثات (قريباً)" aria-label="بحث في المحادثات"><Icon name="search" /></button><button className="new-top" onClick={startNew}><Icon name="plus" size={17} /><span>محادثة جديدة</span></button><button className="icon-button top-more" aria-label="المزيد" onClick={() => setMenuOpen((open) => !open)}><span>•••</span></button>{menuOpen && <div className="more-menu"><a href="/classic">الأدوات المتقدمة</a><button onClick={() => { setAuthOpen(true); setMenuOpen(false); }}>الحساب</button></div>}</div>
       </header>
