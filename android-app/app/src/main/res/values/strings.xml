@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Genisi Ai</string>
+    <string name="loading">جارٍ فتح Genisi…</string>
+    <string name="offline_title">ما قدرناش نتصل بـ Genisi</string>
+    <string name="offline_message">تأكد من اتصال الإنترنت، ثم أعد المحاولة.</string>
+    <string name="retry">إعادة المحاولة</string>
+    <string name="open_file">اختيار ملف</string>
+</resources>

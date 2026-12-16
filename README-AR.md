@@ -1,6 +1,10 @@
-# Genisi 4 Atlas — Portable Secure Release 58.65.6 (Windows 12 Embedded System Prompt)
+# Genisi 4 Atlas — Next.js chat + secure FastAPI backend
 
-هذه النسخة **مستقلة عن Hugging Face Spaces**. يمكن تشغيلها على أي استضافة تدعم Docker أو Python/ASGI (مثل Render أو Railway أو VPS أو أي مزود حاويات). تظل خدمات Hugging Face متصلة بها من جهة الخادم: تُحفظ الحسابات والذاكرة والمحادثات في Dataset الخاصة `AnesKAM/Genisi-users`، ويمكن اختيار Hugging Face Inference Providers لتشغيل نموذج الوكيل.
+> **الواجهة الرئيسية:** أعدنا الواجهة الأصلية الكاملة بهويتها وشكلها كما كانا؛ تعرضها صفحة Next.js داخل إطار يملأ الشاشة، ومصدرها `/classic`. يتكيف الإطار مع حجم الشاشة ولوحة مفاتيح الهاتف دون إعادة تصميم الواجهة. واجهة الدردشة Next.js الجديدة متاحة اختيارياً على `/next`، وفيها بحث الويب وتنقية Markdown وأدوات الوكيل الحقيقية المقيدة بحساب المالك. تبقى خيارات Genisi 5 Aether وGenisi 5 Nexus مقفلة إلى أن يتم ربطها، وGenisi 4 Atlas هو النموذج المتصل.
+>
+> تُبنى Next.js كـ static export داخل `web/build` لتُعرض من FastAPI على **النطاق نفسه**؛ لا نحتاج خادماً ثانياً أو CORS بين الواجهة والـAPI. هذا يحافظ على مسارات Cookies وCSRF الحالية ويقلل سطح النشر.
+
+يمكن استضافة هذه النسخة **خارج Hugging Face Spaces**. يمكن تشغيلها على أي استضافة تدعم Docker أو Python/ASGI (مثل Render أو Railway أو VPS أو أي مزود حاويات). تظل خدمات Hugging Face متصلة بها من جهة الخادم: تُحفظ الحسابات والذاكرة والمحادثات في Dataset الخاصة `AnesKAM/Genisi-users`، ويستخدم نموذج اللغة مساحة `Qwen/Qwen3.5-Omni-Offline-Demo`.
 
 > GitHub هو مكان لحفظ الكود وإدارة الإصدارات، وليس بحد ذاته خادم FastAPI. GitHub Pages لا يشغّل هذا التطبيق الكامل ولا يحمي أسرار Hugging Face. استخدم GitHub للمستودع، ثم اربطه بخدمة استضافة Backend تدعم Docker. الواجهة والـAPI في هذه الحزمة يعملان من نفس الخادم/النطاق لتبقى Cookies وCSRF آمنة.
 
@@ -28,11 +32,11 @@
 Browser
   │ HTTPS (same origin)
   ▼
-Genisi FastAPI + HTML + Node.js workspace (Docker)
+Genisi FastAPI + Next.js App Router export + Node.js workspace (Docker)
   ├── Hugging Face Hub Dataset API
   │     └── AnesKAM/Genisi-users (private, encrypted records)
-  ├── Hugging Face Inference Providers (optional model provider)
-  └── Qwen-compatible API (optional alternative)
+  ├── Qwen/Qwen3.5-Omni-Offline-Demo (Atlas)
+  └── Ornith Hugging Face Space (Carbon; Qwen image description)
 ```
 
 ## الملفات
@@ -50,13 +54,18 @@ app/
   agent.py
   worker_client.py
   windows12_prompt.py # Full built-in Windows 12 design System Prompt
+web/                 # Next.js App Router frontend, statically exported at build
+  app/page.tsx        # Responsive chat, auth, model picker and web-search flow
+  app/styles.css
+  package.json
+  next.config.mjs
 static/
-  index.html
+  index.html          # Previous feature-complete UI, kept at /classic
 ```
 
 ## أسرار Hugging Face — لا تعتمد على Spaces
 
-أنشئ Fine-grained token جديدًا من Hugging Face، بصلاحية الكتابة إلى Dataset `AnesKAM/Genisi-users` فقط (وأضف صلاحية Inference Providers إذا أردت تشغيل النموذج عبر Hugging Face). خزّنه في صفحة Environment/Secrets لدى مزود الاستضافة باسم `HF_TOKEN`.
+أنشئ Fine-grained token جديدًا من Hugging Face، بصلاحية الكتابة إلى Dataset `AnesKAM/Genisi-users` فقط. خزّنه في صفحة Environment/Secrets لدى مزود الاستضافة باسم `HF_TOKEN`.
 
 **لا تضع الرمز في HTML أو JavaScript أو GitHub repository أو أي ملف `.env` ترفعه إلى Git.** ملف `.env.example` يوضح أسماء المتغيرات فقط ولا يحتوي أسرارًا.
 
@@ -76,26 +85,17 @@ static/
 | `COOKIE_SECURE` | `1` عند استخدام HTTPS (موصى به دائمًا في الإنتاج) |
 | `COOKIE_SAMESITE` | `none` عند تشغيل Space داخل إطار Hugging Face؛ يتطلب `COOKIE_SECURE=1` |
 
-### اختيارية للوكيل
+### نموذج اللغة والوكيل
 
-إما استخدام Hugging Face Inference Providers:
+يستخدم Genisi 4 Atlas مساحة [Qwen/Qwen3.5-Omni-Offline-Demo](https://qwen-qwen3-5-omni-offline-demo.hf.space) للمحادثة، كما يستخدمها مسار الوكيل الخادمي. لا يلزم مفتاح DashScope أو إعداد مزود نموذج منفصل؛ يحتفظ `HF_TOKEN` بوظيفته للتخزين ويمكن استخدامه للوصول إلى المساحة. لا تتحول الطلبات تلقائياً إلى نموذج آخر عند تعطل المساحة أو بلوغ حد الطلبات. تُرسل الرسائل والمرفقات المقدمة للنموذج إلى المساحة الخارجية؛ لا تضع فيها أسراراً لا تريد مشاركتها معها.
 
-| الاسم | القيمة |
-|---|---|
-| `HF_INFERENCE_MODEL` | معرّف نموذج متاح لحسابك عبر Inference Providers، بصيغة المزود/النموذج التي تدعمها الخدمة |
+المساحة تقدم واجهة نصية عبر Gradio ولا تعرض استدعاء أدوات OpenAI الأصلي؛ يستخدم الوكيل بروتوكول JSON نصياً للأدوات، وقد لا يلتزم النموذج به دائماً. تُنفذ الأدوات المتاحة فقط بعد التحقق من صيغة الطلب، ويظل مشغل مساحة العمل المحلي خاضعاً لإعدادات المالك أدناه. إجابة الوكيل الخادمي تنتظر اكتمال رد المساحة قبل عرضها، بينما تدفق المحادثة المعتاد يبقى متاحاً.
 
-في هذه الحالة يستخدم الخادم `HF_TOKEN` نفسه للاتصال بـ `https://router.huggingface.co/v1`، ولا يرسل الرمز إلى المتصفح.
+### تكامل Carbon القديم — غير معروض ولا قابل للاختيار
 
-أو استخدم مزود Qwen/OpenAI-compatible منفصلًا:
+أُزيل خيار Carbon من قوائم النماذج. يبقى مسار Ornith القديم في الخادم فقط لتوافق التطبيقات/السجلات السابقة؛ الواجهة الجديدة والواجهة الكاملة `/classic` لا تتيحان اختياره. النموذجان المعلنان Genisi 5 Aether وGenisi 5 Nexus مقفلان حتى إعداد مزوديهما. Atlas هو النموذج المتصل حالياً.
 
-| الاسم | القيمة |
-|---|---|
-| `QWEN_BASE_URL` | عنوان API متوافق مع OpenAI |
-| `QWEN_API_KEY` | مفتاح المزود |
-| `QWEN_MODEL` | اسم النموذج لدى المزود |
-| `QWEN_DISABLE_THINKING` | `false` افتراضيًا؛ اجعله `true` لإيقاف التفكير إذا كان مزودك لا يدعمه |
-
-إذا لم تُضبط إعدادات أحد مزودي النماذج، تبقى المصادقة والتخزين عبر Hugging Face متاحين، لكن مسار Agent الخادمي لن يستطيع استدعاء نموذج حتى تضبط مزودًا.
+معلومات التوثيق القديمة عن Ornith لا تعني أن Carbon متاح ضمن قائمة النماذج الحالية.
 
 ### متغيرات اختيارية أخرى
 
@@ -138,12 +138,24 @@ docker build -t genisi:58.65.5 .
 docker run --env-file .env -p 8000:8000 genisi:58.65.5
 ```
 
-افتح `http://localhost:8000`. للتطوير المحلي عبر HTTP فقط اضبط `ENVIRONMENT=development` و`COOKIE_SECURE=0`؛ لا تستخدم هذا الإعداد على موقع عام.
+افتح `http://localhost:8000`. يبني Docker واجهة Next.js تلقائياً ثم يخدمها FastAPI من المسار نفسه.
+
+للتطوير على الواجهة مع FastAPI محلياً:
+
+```bash
+cd web
+npm ci
+npm run dev
+```
+
+يعرض Next.js بيئة التطوير على المنفذ `3000` ويوجّه `/api/*` إلى FastAPI على `http://127.0.0.1:8000`. شغّل FastAPI في نافذة ثانية. للتطوير المحلي عبر HTTP فقط اضبط `ENVIRONMENT=development` و`COOKIE_SECURE=0`؛ لا تستخدم هذا الإعداد على موقع عام.
+
+تظل الواجهة القديمة بكل أدواتها متاحة من `/classic`.
 
 ## ما يتصل بـ Hugging Face تحديدًا؟
 
 - **Hub Dataset API:** مصدر التخزين الدائم للحسابات والتفضيلات وسجل المحادثات؛ ليس تخزينًا محليًا تابعًا لمضيف التطبيق.
-- **Inference Providers:** خيار لتشغيل نموذج الوكيل من خلال Hugging Face Router عند ضبط `HF_INFERENCE_MODEL` ومنح الرمز صلاحية الاستدلال.
+- **مساحة Qwen:** تستخدم للمحادثة والوكيل عبر واجهة Gradio؛ يتوقف الاستدلال على توفر المساحة وحدودها.
 - نقل التطبيق بين Render وRailway وVPS وSpaces لا يغير Dataset ID أو السجلات؛ ما دمت تستخدم `HF_TOKEN` نفسه و`SESSION_SECRET` نفسه.
 
 ## الأمان والحدود الحالية
@@ -179,3 +191,17 @@ python -m unittest discover -s tests -v
 ```
 
 البرومبت المصدر موجود في `app/windows12_prompt.py`، والنسخة المقروءة للبشر في `docs/WINDOWS12_ATLAS_SYSTEM_PROMPT.md`. تُستخدم النسخة المقروءة للتوثيق فقط؛ التطبيق لا يقرأ ملفات docs في وقت التشغيل.
+
+**الصور المتعددة:** حتى ستة مرفقات إجمالاً. تُحلّل الصور الإضافية كلٌ على حدة وتُمرّر أوصافها كنص للمقارنة؛ في Atlas تُرسل الصورة الأولى مباشرة، وفي Carbon تُستخدم أوصاف للصور جميعاً. قد تضيع تفاصيل ويزداد التأخير، وهذا ليس تحليلاً بصرياً مشتركاً. إن فشل تحليل صورة إضافية يتوقف الطلب بخطأ. تُحفظ الأوصاف للمتابعة؛ أعد إرفاق الصورة الأولى في Atlas عند الحاجة إلى بكسلاتها الأصلية.
+
+### تشخيص اتصال Atlas وCarbon
+
+تستخدم المحادثة بث SSE؛ لذلك قد يكون HTTP الخاص بطلب التطبيق 200 حتى عندما يبلغ حدث `error` داخل البث عن فشل الخدمة. تسجل بوابة التطبيق سطراً بصيغة `model_gateway` يحتوي اسم النموذج ومرحلة الفشل ورمز HTTP ونوع الاستثناء، دون نص المحادثة أو محتوى استجابة الخدمة أو بيانات المصادقة. `start` تعني بدء الطلب، و`stream` البث، و`protocol` استجابة غير صالحة، و`provider` خطأ أرجعته خدمة النموذج كنص، و`network` أو `timeout` مشكلة اتصال أو مهلة. قد يظهر `Carbon-vision` عند فشل تحليل الصورة.
+
+إذا ظهر HTTP 429 فالخدمة رفضت الطلب بسبب حد الطلبات؛ اتبع مدة `Retry-After` إن ظهرت أو أعد المحاولة لاحقاً. ليست هذه ضماناً لتجاوز الحد، وقد يعتمد رفعه على الخدمة أو الاستضافة. لا يُعاد بدء طلب التوليد تلقائياً عند 429 أو 5xx لتجنب إنشاء طلبات مكررة. عند استمرار المشكلة بعد النشر، افحص سطور `model_gateway` في سجلات الخادم والاتصال الخارجي وقيود الخدمة، ولا تشارك الرموز أو الكوكيز أو نصوص المستخدمين.
+
+### استوديو المجسمات ثلاثية الأبعاد
+
+بعد تسجيل الدخول افتح زر **3D** في شريط الإدخال، واكتب وصفاً قصيراً بالإنجليزية (مثل `a clay rocket`). يُرسل الوصف إلى خدمة خارجية تولّد كود Three.js، ثم يُعرض المجسم في إطار معزول؛ بعد نجاح المعاينة يمكن تدويره وتنزيله بصيغة GLB. هذا استوديو مستقل، وليس أداة تُستدعى تلقائياً داخل المحادثة. النتيجة لا تُحفظ في السجل؛ نزّلها قبل الإغلاق. النموذج تجريبي ويعرف مجموعة محدودة من الأشكال والأنماط، وقد ينتج كوداً غير صالح أو نموذجاً لا يطابق الطلب. اتصال الخدمة ومواردها الخارجية ليسا مضمونين.
+
+المعاينة تستخدم iframe بدون `allow-same-origin` وبسياسة تمنع اتصالات الشبكة، ولا يُنفَّذ كود النموذج في مستند Genisi. رغم العزل قد يستهلك الكود غير السليم موارد المتصفح. الحزمة المحلية تستخدم Three.js إصدار 0.161.0 وترخيصه في `static/three-license.txt`. لإعادة بناء `static/three-viewer.html` من المصدر `static/three-viewer-source.js`، ثبّت للاستخدام التطويري الإصدارين `three@0.161.0` و`esbuild@0.25.5` ثم نفذ `node scripts/build-three-viewer.mjs`؛ لا يحتاج تشغيل التطبيق إلى npm.
