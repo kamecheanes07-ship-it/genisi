@@ -1,18 +1,19 @@
-# Hugging Face Docker Space image — self-contained with Genisi 5 Nexus (zai-openai-proxy)
-FROM node:22-bookworm-slim AS frontend
-WORKDIR /src
-COPY . /src
-WORKDIR /src/web
-RUN npm ci --no-audit --no-fund \
-    && npm run build
+# Hugging Face Docker Space image.
+# At build time, fetch the selected public GitHub branch and package its app.
+FROM node:22-bookworm-slim AS source
 
-FROM node:22-bookworm-slim AS zai-proxy
+ARG SOURCE_REPOSITORY=https://github.com/kamecheanes07-ship-it/genisi.git
+ARG SOURCE_REF=genisi5
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && git clone --depth 1 https://github.com/xaoLiu1222/zai-openai-proxy.git /zai-openai-proxy \
-    && cd /zai-openai-proxy \
-    && npm install --omit=dev --no-audit --no-fund
+    && git clone --depth 1 --branch "${SOURCE_REF}" "${SOURCE_REPOSITORY}" /src
+
+FROM source AS frontend
+WORKDIR /src/web
+RUN npm ci --no-audit --no-fund \
+    && npm run build
 
 FROM python:3.12-slim AS runtime
 
@@ -24,18 +25,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
-COPY --from=frontend /usr/local/lib/node_modules /usr/local/lib/node_modules
-RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
-
-COPY requirements.txt /app/requirements.txt
+COPY --from=source /src/requirements.txt /app/requirements.txt
 RUN python -m pip install --upgrade pip \
     && python -m pip install -r /app/requirements.txt
 
-COPY app/ /app/app/
-COPY static/ /app/static/
+COPY --from=source /src/app/ /app/app/
+COPY --from=source /src/static/ /app/static/
 COPY --from=frontend /src/web/build/ /app/web/build/
-COPY --from=zai-proxy /zai-openai-proxy/ /app/zai-openai-proxy/
 
 RUN useradd --create-home --uid 10001 genisi \
     && mkdir -p /app/data /tmp/genisi-workspaces \

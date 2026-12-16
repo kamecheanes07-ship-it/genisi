@@ -156,59 +156,8 @@ async def _periodic_media_cleanup_loop() -> None:
 
 
 
-# ── Genisi 5 Nexus (xaoLiu1222/zai-openai-proxy bridge) ──
-NEXUS_BASE_URL = os.getenv("NEXUS_BASE_URL", "http://127.0.0.1:3000").rstrip("/")
-NEXUS_API_KEY = os.getenv("NEXUS_API_KEY", os.getenv("AUTH_TOKEN", "sk-zai"))
-NEXUS_MODEL = os.getenv("NEXUS_MODEL", "glm-5.3-flash").strip() or "glm-5.3-flash"
-NEXUS_REASONING_EFFORT = os.getenv("NEXUS_REASONING_EFFORT", "max").strip()
-NEXUS_AUTO_START = os.getenv("NEXUS_AUTO_START", "true").strip().lower() not in {"0", "false", "no", "off"}
-_nexus_proc: subprocess.Popen[bytes] | None = None
-
-
-def _start_nexus_proxy() -> None:
-    global _nexus_proc
-    if not NEXUS_AUTO_START or _nexus_proc is not None:
-        return
-    proxy_dir = Path(__file__).resolve().parent.parent / "zai-openai-proxy"
-    pkg_json = proxy_dir / "package.json"
-    node_bin = shutil.which("node")
-    npm_bin = shutil.which("npm")
-    if not pkg_json.is_file():
-        print("[Genisi] zai-openai-proxy/package.json not found; expecting external NEXUS_BASE_URL=" + NEXUS_BASE_URL)
-        return
-    entry = next((proxy_dir / name for name in ("server.js", "index.js", "src/index.js", "dist/index.js") if (proxy_dir / name).is_file()), None)
-    if entry is not None and node_bin:
-        cmd = [node_bin, str(entry)]
-    elif npm_bin:
-        cmd = [npm_bin, "start"]
-    else:
-        print("[Genisi] Node.js not found in PATH; expecting external NEXUS_BASE_URL=" + NEXUS_BASE_URL)
-        return
-    try:
-        from urllib.parse import urlparse
-        sub_env = os.environ.copy()
-        parsed_nexus = urlparse(NEXUS_BASE_URL)
-        sub_env["PORT"] = str(parsed_nexus.port or 3000)
-        _nexus_proc = subprocess.Popen(
-            cmd,
-            cwd=str(proxy_dir),
-            env=sub_env,
-            stdout=None,
-            stderr=None,
-        )
-        print(f"[Genisi] Started zai-openai-proxy (pid={_nexus_proc.pid}) -> {NEXUS_BASE_URL} (model={NEXUS_MODEL})")
-    except Exception as exc:
-        print(f"[Genisi] Failed to start zai-openai-proxy: {exc}")
-
-
-def _stop_nexus_proxy() -> None:
-    global _nexus_proc
-    if _nexus_proc is not None:
-        with suppress(Exception):
-            _nexus_proc.terminate()
-            _nexus_proc.wait(timeout=5)
-        _nexus_proc = None
-
+# ── Genisi 5 Aether (MiniCPM5-15B-A2.5B Hugging Face Space) ──
+AETHER_SPACE_URL = os.getenv("AETHER_SPACE_URL", "https://openbmb-minicpm5-15b-a2-5b-demo.hf.space").rstrip("/")
 
 @app.on_event("startup")
 async def startup() -> None:
@@ -225,7 +174,6 @@ async def startup() -> None:
     if env_mode == "production" and (len(sess_secret) < 32 or sess_secret == "INSECURE-LOCAL-ONLY-CHANGE-ME"):
         raise RuntimeError("Set SESSION_SECRET to a stable random value of at least 32 characters in your hosting provider environment/secrets.")
     await asyncio.to_thread(initialize_genisi_auth)
-    _start_nexus_proxy()
     if _cleanup_task is None or _cleanup_task.done():
         _cleanup_task = asyncio.create_task(_periodic_media_cleanup_loop())
     # The Windows 12 design prompt is part of the application code. No Dataset,
@@ -243,7 +191,6 @@ async def shutdown() -> None:
     global _cleanup_task
     if _cleanup_task and not _cleanup_task.done():
         _cleanup_task.cancel()
-    _stop_nexus_proxy()
 
 
 @app.get("/classic", response_class=HTMLResponse)
@@ -715,77 +662,44 @@ async def _hf_request_with_retry(
 
 @app.post("/api/music/submit")
 async def music_submit(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """Direct Python gateway for stepfun-ai/StepAudio-3-Music using its official step-music contract."""
-    task = str(payload.get("task") or "text_to_music").strip().lower()
-    if task not in {"text_to_music", "vocal_to_music", "music_cover"}:
-        task = "text_to_music"
+    """Direct Python gateway for Genisi 1 Music via Omegatech sonu3 API."""
     caption = str(payload.get("caption") or payload.get("prompt") or "").strip()[:500]
     if not caption:
         raise HTTPException(422, "يرجى إدخال وصف الموسيقى (caption)")
 
-    resp_fmt = str(payload.get("response_format") or "mp3").strip().lower()
-    if resp_fmt not in {"mp3", "wav", "flac", "opus"}:
-        resp_fmt = "mp3"
-    sample_rate = payload.get("sample_rate")
-    sample_rate = sample_rate if sample_rate in {16000, 24000, 32000, 44100, 48000} else 44100
-
-    send_body: dict[str, Any] = {
-        "model_id": "step-music",
-        "response_format": resp_fmt,
-        "sample_rate": sample_rate,
-        "task": task,
-        "caption": caption,
-    }
-    if resp_fmt in {"mp3", "opus"}:
-        bit_rate = payload.get("bit_rate")
-        send_body["bit_rate"] = bit_rate if bit_rate in {64, 128, 192, 256, 320} else 192
-
-    raw_lyrics = str(payload.get("lyrics") or "").strip()[:4000]
-    if raw_lyrics.lower() in {"[instrumental]", "instrumental"}:
-        raw_lyrics = ""
-
-    vocal_b64 = _strip_data_uri_prefix(payload.get("vocal_audio") or payload.get("audio_base64") or "")
-    song_b64 = _strip_data_uri_prefix(payload.get("song_audio") or payload.get("src_audio_base64") or payload.get("audio_base64") or "")
-
-    if task == "vocal_to_music":
-        if vocal_b64:
-            send_body["vocal_audio"] = vocal_b64
-            if raw_lyrics:
-                send_body["lyrics"] = raw_lyrics
-        else:
-            send_body["task"] = "text_to_music"
-            task = "text_to_music"
-    elif task == "music_cover":
-        if song_b64:
-            send_body["song_audio"] = song_b64
-            if raw_lyrics:
-                send_body["lyrics"] = raw_lyrics
-        else:
-            send_body["task"] = "text_to_music"
-            task = "text_to_music"
-
-    if task == "text_to_music":
-        if bool(payload.get("instrumental")):
-            # Official StepAudio-3-Music contract: instrumental tracks set instrumental=True and omit lyrics.
-            send_body["instrumental"] = True
-        elif raw_lyrics:
-            send_body["lyrics"] = raw_lyrics
-
     try:
         timeout = httpx.Timeout(230.0, connect=15.0)
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            upstream = await _hf_request_with_retry(
-                client,
-                "POST",
-                f"{STEPAUDIO_MUSIC_SPACE_URL}/v1/audio/music/submit",
-                space_url=STEPAUDIO_MUSIC_SPACE_URL,
-                json=send_body,
+            upstream = await client.get(
+                f"{OMEGATECH_AI_BASE_URL}/sonu3",
+                params={"action": "full", "prompt": caption},
+                headers=_DEFAULT_OUTBOUND_HEADERS,
             )
             data = upstream.json() if upstream.content else {}
-            if upstream.status_code >= 400:
-                detail = _extract_stepaudio_error(data, upstream.status_code)
-                raise HTTPException(upstream.status_code if upstream.status_code < 500 else 502, detail[:320])
-            return _normalize_space_media_urls(data, STEPAUDIO_MUSIC_SPACE_URL)
+            if upstream.status_code >= 400 or not isinstance(data, dict) or not data.get("success", True):
+                detail = str(data.get("message") or data.get("error") or f"HTTP {upstream.status_code}") if isinstance(data, dict) else f"HTTP {upstream.status_code}"
+                raise HTTPException(502, detail[:320])
+            mp3_url = str(data.get("url") or "").strip()
+            if not mp3_url:
+                raise HTTPException(502, "لم تُرجع خدمة الموسيقى رابطاً صوتياً صالحاً.")
+            out: dict[str, Any] = {
+                "status": "SUCCESS",
+                "url": mp3_url,
+                "response_format": "mp3",
+                "title": str(data.get("title") or ""),
+                "tags": str(data.get("tags") or ""),
+                "duration": data.get("duration"),
+                "thumbnail": str(data.get("thumbnail") or ""),
+                "rewritten_lyrics": str(data.get("lyrics") or ""),
+            }
+            # Try fetching MP3 bytes into base64 so the frontend plays it locally with zero CORS issues.
+            try:
+                audio_resp = await client.get(mp3_url, headers=_DEFAULT_OUTBOUND_HEADERS, timeout=60.0)
+                if audio_resp.status_code < 400 and len(audio_resp.content) > 512:
+                    out["audio"] = base64.b64encode(audio_resp.content).decode("ascii")
+            except Exception:
+                pass
+            return out
     except HTTPException:
         raise
     except Exception as exc:
@@ -1842,101 +1756,124 @@ async def _carbon_image_description(client: httpx.AsyncClient, image: str, quest
 
 
 
-def _nexus_messages_from_payload(payload: dict[str, Any]) -> tuple[list[dict[str, str]], str]:
-    raw_msgs = payload.get("messages")
-    if isinstance(raw_msgs, list) and raw_msgs:
-        msgs: list[dict[str, str]] = []
-        last_user = ""
-        for item in raw_msgs:
-            if not isinstance(item, dict):
-                continue
-            role = str(item.get("role") or "user")
-            if role not in {"system", "user", "assistant"}:
-                role = "user"
-            content = str(item.get("content") or "")
-            if content:
-                msgs.append({"role": role, "content": content})
-                if role == "user":
-                    last_user = content
-        if msgs:
-            return msgs, last_user
-
+def _aether_gradio_payload(payload: dict[str, Any]) -> tuple[str, list[list[str]], str]:
     data = payload.get("data")
     if not isinstance(data, list):
-        raise HTTPException(status_code=400, detail="Invalid Nexus payload.")
+        raise HTTPException(status_code=400, detail="Invalid Aether payload.")
     prompt = str(data[0] or "") if len(data) > 0 and data[0] is not None else ""
     history = data[4] if len(data) > 4 and isinstance(data[4], list) else []
     system = str(data[5] or "") if len(data) > 5 and data[5] is not None else ""
-    msgs = []
-    if system.strip():
-        msgs.append({"role": "system", "content": system.strip()})
+    if not prompt.strip():
+        raise HTTPException(status_code=400, detail="Empty prompt.")
+    pairs: list[list[str]] = []
+    pending_user: str | None = None
     for item in history:
         if not isinstance(item, dict):
             continue
-        role = str(item.get("role") or "user")
-        if role not in {"user", "assistant"}:
-            continue
+        role = str(item.get("role") or "")
         content = str(item.get("content") or "")
-        if content:
-            msgs.append({"role": role, "content": content})
-    if prompt.strip() and (not msgs or msgs[-1]["role"] != "user" or msgs[-1]["content"] != prompt):
-        msgs.append({"role": "user", "content": prompt})
-    if not msgs:
-        raise HTTPException(status_code=400, detail="Empty prompt.")
-    return msgs, prompt
+        if not content:
+            continue
+        if role == "user":
+            if pending_user is not None:
+                pairs.append([pending_user, ""])
+            pending_user = content
+        elif role == "assistant":
+            if pending_user is not None:
+                pairs.append([pending_user, content])
+                pending_user = None
+            else:
+                pairs.append(["", content])
+    if pending_user is not None and pending_user != prompt:
+        pairs.append([pending_user, ""])
+    full_prompt = f"[System instructions]\n{system.strip()}\n\n{prompt}" if system.strip() else prompt
+    return full_prompt, pairs, prompt
 
 
-@app.post("/api/models/nexus/stream")
-async def nexus_model_stream(request: Request, payload: dict[str, Any] = Body(...)) -> StreamingResponse:
-    """Stream Genisi 5 Nexus responses from the embedded GLM-ZAI-2API bridge."""
-    _rate_limit("nexus-stream:" + _sha(_client_ip(request)), 24, 60)
-    messages, user_prompt = _nexus_messages_from_payload(payload)
-    model_name = str(payload.get("model") or NEXUS_MODEL).strip() or NEXUS_MODEL
+async def _start_aether_gradio_call(client: httpx.AsyncClient, full_prompt: str, pairs: list[list[str]]) -> tuple[str, str]:
+    call_url = f"{AETHER_SPACE_URL}/gradio_api/call/predict"
+    resp = await client.post(
+        call_url,
+        headers=_hf_space_headers(AETHER_SPACE_URL),
+        json={"data": [full_prompt, pairs, True, 1.0, 0.95]},
+        timeout=45.0,
+    )
+    if not 200 <= resp.status_code < 300:
+        raise ModelUpstreamError("start", resp.status_code, resp.headers.get("retry-after"))
+    try:
+        started = resp.json()
+    except ValueError as exc:
+        raise ModelUpstreamError("protocol") from exc
+    event_id = started.get("event_id") if isinstance(started, dict) else None
+    if not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", event_id):
+        raise ModelUpstreamError("protocol")
+    return call_url, event_id
+
+
+def _extract_aether_text(raw_data: str) -> str | None:
+    if not raw_data or raw_data == "null":
+        return None
+    try:
+        parsed = json.loads(raw_data)
+    except ValueError:
+        return None
+    if isinstance(parsed, list) and parsed and isinstance(parsed[0], str):
+        return parsed[0]
+    if isinstance(parsed, str):
+        return parsed
+    return None
+
+
+@app.post("/api/models/aether/stream")
+async def aether_model_stream(request: Request, payload: dict[str, Any] = Body(...)) -> StreamingResponse:
+    """Stream Genisi 5 Aether responses from MiniCPM5-15B-A2.5B Hugging Face Space."""
+    _rate_limit("aether-stream:" + _sha(_client_ip(request)), 24, 60)
+    full_prompt, pairs, user_prompt = _aether_gradio_payload(payload)
 
     async def _sse_generator():
         yield b": connected\n\n"
         latest = ""
         try:
-            headers = {
-                "Authorization": f"Bearer {NEXUS_API_KEY}",
-                "Content-Type": "application/json",
-            }
-            req_body: dict[str, Any] = {"model": model_name, "messages": messages, "stream": True, "enable_thinking": True}
-            async with httpx.AsyncClient(timeout=httpx.Timeout(240.0, connect=15.0)) as client:
-                async with client.stream("POST", f"{NEXUS_BASE_URL}/v1/chat/completions", headers=headers, json=req_body) as upstream:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(240.0, connect=15.0), follow_redirects=True) as client:
+                call_url, event_id = await _start_aether_gradio_call(client, full_prompt, pairs)
+                async with client.stream(
+                    "GET",
+                    f"{call_url}/{event_id}",
+                    headers=_hf_space_headers(AETHER_SPACE_URL, accept="text/event-stream"),
+                    timeout=240.0,
+                ) as upstream:
                     if upstream.status_code >= 400:
                         raise ModelUpstreamError("stream", upstream.status_code, upstream.headers.get("retry-after"))
-                    async for raw_line in upstream.aiter_lines():
-                        line = raw_line.strip()
-                        if not line or line.startswith(":"):
-                            continue
-                        if not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                        except ValueError:
-                            continue
-                        choices = chunk.get("choices") or []
-                        if not choices:
-                            continue
-                        delta = choices[0].get("delta") or {}
-                        piece = delta.get("content") or ""
-                        if piece:
-                            latest += piece
-                            frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
-                            yield f"event: generating\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n".encode("utf-8")
-            if not latest.strip():
-                raise ModelUpstreamError("protocol")
-            final_frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
-            yield f"event: complete\ndata: {json.dumps(final_frame, ensure_ascii=False)}\n\n".encode("utf-8")
+                    async with aclosing(_qwen_sse_events(upstream, idle_limit=220.0)) as events:
+                        async for item in events:
+                            if item is None:
+                                yield b": keepalive\n\n"
+                                continue
+                            event, raw_data, _ = item
+                            if event == "error":
+                                raise ModelUpstreamError("stream")
+                            if event not in {"generating", "complete"}:
+                                continue
+                            txt = _extract_aether_text(raw_data)
+                            if txt is not None:
+                                if txt.startswith("Error:"):
+                                    raise ModelUpstreamError("provider")
+                                if txt != latest:
+                                    latest = txt
+                                    frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
+                                    yield f"event: generating\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n".encode("utf-8")
+                            if event == "complete":
+                                if not latest.strip():
+                                    raise ModelUpstreamError("protocol")
+                                final_frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
+                                yield f"event: complete\ndata: {json.dumps(final_frame, ensure_ascii=False)}\n\n".encode("utf-8")
+                                return
+                    raise ModelUpstreamError("stream")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            _log_model_error("Nexus", exc)
-            msg = _model_error_message("Nexus", exc)
+            _log_model_error("Aether", exc)
+            msg = _model_error_message("Aether", exc)
             yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n".encode("utf-8")
 
     return StreamingResponse(
@@ -1946,30 +1883,45 @@ async def nexus_model_stream(request: Request, payload: dict[str, Any] = Body(..
     )
 
 
-@app.post("/api/models/nexus/once")
-async def nexus_model_once(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """Single non-streaming call to the embedded GLM-ZAI-2API bridge."""
-    _rate_limit("nexus-once:" + _sha(_client_ip(request)), 24, 60)
-    messages, _ = _nexus_messages_from_payload(payload)
-    model_name = str(payload.get("model") or NEXUS_MODEL).strip() or NEXUS_MODEL
+@app.post("/api/models/aether/once")
+async def aether_model_once(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Single non-streaming call to Genisi 5 Aether (MiniCPM5-15B-A2.5B Space)."""
+    _rate_limit("aether-once:" + _sha(_client_ip(request)), 24, 60)
+    full_prompt, pairs, _ = _aether_gradio_payload(payload)
     try:
-        headers = {
-            "Authorization": f"Bearer {NEXUS_API_KEY}",
-            "Content-Type": "application/json",
-        }
-        req_body: dict[str, Any] = {"model": model_name, "messages": messages, "stream": False, "enable_thinking": True}
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
-            resp = await client.post(f"{NEXUS_BASE_URL}/v1/chat/completions", headers=headers, json=req_body)
-            if resp.status_code >= 400:
-                raise ModelUpstreamError("once", resp.status_code, resp.headers.get("retry-after"))
-            body = resp.json()
-            text = (((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
-            return {"text": text}
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
+            call_url, event_id = await _start_aether_gradio_call(client, full_prompt, pairs)
+            async with client.stream(
+                "GET",
+                f"{call_url}/{event_id}",
+                headers=_hf_space_headers(AETHER_SPACE_URL, accept="text/event-stream"),
+                timeout=180.0,
+            ) as upstream:
+                if upstream.status_code >= 400:
+                    raise ModelUpstreamError("stream", upstream.status_code, upstream.headers.get("retry-after"))
+                latest = ""
+                async with aclosing(_qwen_sse_events(upstream, idle_limit=165.0)) as events:
+                    async for item in events:
+                        if item is None:
+                            continue
+                        event, raw_data, _ = item
+                        if event == "error":
+                            raise ModelUpstreamError("stream")
+                        if event not in {"generating", "complete"}:
+                            continue
+                        txt = _extract_aether_text(raw_data)
+                        if txt is not None:
+                            if txt.startswith("Error:"):
+                                raise ModelUpstreamError("provider")
+                            latest = txt
+                        if event == "complete":
+                            return {"text": latest}
+                return {"text": latest}
     except HTTPException:
         raise
     except Exception as exc:
-        _log_model_error("Nexus", exc)
-        raise HTTPException(status_code=502, detail=_model_error_message("Nexus", exc)) from exc
+        _log_model_error("Aether", exc)
+        raise HTTPException(status_code=502, detail=_model_error_message("Aether", exc)) from exc
 
 
 @app.post("/api/models/carbon/stream")
@@ -2142,6 +2094,7 @@ async def model_image_generate(request: Request, payload: dict[str, Any] = Body(
     model_id = str(payload.get("model") or "DALL-E").strip()[:60] or "DALL-E"
 
     attempts = [
+        ("https://prexzyapis.com/ai/chatpro-image", {"prompt": prompt}),
         (f"{IMAGE_API_BASE_URL}/ai/aiappgen", {"prompt": prompt, "modelId": model_id}),
         (f"{OMEGATECH_AI_BASE_URL}/flux", {"action": "generate", "prompt": prompt}),
         (f"{OMEGATECH_AI_BASE_URL}/Argen", {"action": "image", "prompt": prompt}),
@@ -2285,8 +2238,6 @@ def _extract_video_url_from_json(obj: Any) -> str:
 
 async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> tuple[bytes | None, str]:
     """Call free unlimited Txt2video API directly from Python with generous timeout and clean retry."""
-    if not VIDEO_API_URL:
-        raise RuntimeError("VIDEO_API_URL unconfigured")
     clean_ratio = ratio if ratio in {"auto", "1:1", "16:9", "9:16", "4:3", "3:4"} else "auto"
     sound_str = "true" if sound else "false"
     prompt_variants = [_trim_prompt_cleanly(prompt, 950)]
@@ -2298,14 +2249,15 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
     async with httpx.AsyncClient(timeout=req_timeout, follow_redirects=True) as client:
         for attempt_idx, cur_prompt in enumerate(prompt_variants):
             try:
+                vid_params: dict[str, Any] = {
+                    "prompt": cur_prompt,
+                    "duration": "10",
+                    "ratio": "16:9" if clean_ratio == "auto" else clean_ratio,
+                    "audio": sound_str,
+                }
                 r = await client.get(
-                    VIDEO_API_URL,
-                    params={
-                        "action": "generate",
-                        "prompt": cur_prompt,
-                        "ratio": clean_ratio,
-                        "sound": sound_str,
-                    },
+                    "https://prexzyapis.com/ai/hapgeta-video",
+                    params=vid_params,
                     headers=_DEFAULT_OUTBOUND_HEADERS,
                 )
                 if r.status_code < 400 and _sniff_video_mp4(r.content, r.headers.get("content-type", "")):

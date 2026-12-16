@@ -7543,7 +7543,7 @@ $('#setClose').addEventListener('click', () => { saveState(); });
   blk.after(routerSettings);
 
   function selectRouteMode(mode){
-    const m = mode === 'nexus' ? 'nexus' : 'auto';
+    const m = mode === 'aether' ? 'aether' : 'auto';
     state.routeMode=m;
     localStorage.setItem('g3_route_mode',m);
     S.model=m; localStorage.setItem('g3_model',m);
@@ -7551,22 +7551,17 @@ $('#setClose').addEventListener('click', () => { saveState(); });
     const voiceModel = $('#voiceModelBtn');
     if (voiceModel) voiceModel.innerHTML = '<span>' + modelLabel(S.model) + '</span> ' + I.chev;
   }
-  modelLabel = function(){ return state.routeMode === 'nexus' ? 'Genisi 5 Nexus' : 'Genisi 4 Atlas'; };
+  modelLabel = function(){ return state.routeMode === 'aether' ? 'Genisi 5 Aether' : 'Genisi 4 Atlas'; };
   openModelMenu = function(anchor){
     const lang=S.lang==='en'?'en':S.lang==='fr'?'fr':'ar';
-    const locked = lang==='en'?'Locked until connected':lang==='fr'?'Verrouillé jusqu’à connexion':'مغلق حتى ربط الخدمة';
     const current = lang==='en'?'Connected model · chat, coding and analysis':lang==='fr'?'Modèle connecté · chat, code et analyse':'النموذج المتصل · محادثة وبرمجة وتحليل';
-    const nexusSub = lang==='en'?'Connected · Z.AI GLM bridge':lang==='fr'?'Connecté · pont Z.AI GLM':'متصل · عبر جسر Z.AI GLM';
+    const aetherSub = lang==='en'?'Fast and lightweight · Connected (MiniCPM5)':lang==='fr'?'Rapide et léger · Connecté (MiniCPM5)':'خفيف وسريع · متصل (MiniCPM5)';
     const items=[{
       html:'<span style="font-size:17px">✦</span>', label:'Genisi 4 Atlas',
-      small:current, sel:state.routeMode!=='nexus', fn:()=>selectRouteMode('auto')
+      small:current, sel:state.routeMode!=='aether', fn:()=>selectRouteMode('auto')
     },{
       html:'<span style="font-size:16px">◌</span>', label:'Genisi 5 Aether',
-      small:(lang==='en'?'Fast and lightweight · ':lang==='fr'?'Rapide et léger · ':'خفيف وسريع · ')+locked,
-      disabled:true, trailing:'<span class="soon-badge">'+(lang==='en'?'SOON':lang==='fr'?'BIENTÔT':'قريباً')+'</span>'
-    },{
-      html:'<span style="font-size:16px">⬡</span>', label:'Genisi 5 Nexus',
-      small:nexusSub, sel:state.routeMode==='nexus', fn:()=>selectRouteMode('nexus')
+      small:aetherSub, sel:state.routeMode==='aether', fn:()=>selectRouteMode('aether')
     }];
     openPop('#modelPop',anchor,items.concat([{sep:1},{html:I.sliders,label:T().settings,small:'Genisi',fn:openSettings}]));
   };
@@ -7695,7 +7690,7 @@ $('#setClose').addEventListener('click', () => { saveState(); });
         return String(candidate||'').replace(/[\r\n]+/g,' ').replace(/^[\"“”]+|[\"“”]+$/g,'').trim().slice(0,60);
       }
       const data=[ask,null,null,null,[], 'Return exactly one concise chat title in the requested language.',0.2,0.8,12];
-      const r=await fetch(state.routeMode==='nexus'?'/api/models/nexus/once':'/api/models/qwen/once',{
+      const r=await fetch(state.routeMode==='aether'?'/api/models/aether/once':'/api/models/qwen/once',{
         method:'POST',
         headers:{'content-type':'application/json'},
         credentials:'same-origin',
@@ -7786,7 +7781,7 @@ $('#setClose').addEventListener('click', () => { saveState(); });
       }
       const data=buildQwenData(text,cleanMap,stage);
       for(let attempt=0;attempt<2;attempt++){
-        const stream=await fetch(state.routeMode==='nexus'?'/api/models/nexus/stream':'/api/models/qwen/stream',{
+        const stream=await fetch(state.routeMode==='aether'?'/api/models/aether/stream':'/api/models/qwen/stream',{
           method:'POST',
           headers:{'content-type':'application/json'},
           credentials:'same-origin',
@@ -7841,7 +7836,7 @@ $('#setClose').addEventListener('click', () => { saveState(); });
       const up = await uploadFilesToSpace(null, files, ac.signal);
       const imgFd = up.image ? {path: up.image.path, meta: up.image.meta} : null;
       const data = [String(text || ''), null, imgFd, null, [], String(sys || ''), 0.4, 0.8, 20];
-      const r = await fetch(state.routeMode==='nexus'?'/api/models/nexus/once':'/api/models/qwen/once', {
+      const r = await fetch(state.routeMode==='aether'?'/api/models/aether/once':'/api/models/qwen/once', {
         method: 'POST',
         headers: {'content-type': 'application/json'},
         credentials: 'same-origin',
@@ -8011,7 +8006,7 @@ $('#setClose').addEventListener('click', () => { saveState(); });
       0.85,
       25
     ];
-    const stream = await fetch(state.routeMode==='nexus'?'/api/models/nexus/stream':'/api/models/qwen/stream', {
+    const stream = await fetch(state.routeMode==='aether'?'/api/models/aether/stream':'/api/models/qwen/stream', {
       method: 'POST',
       headers: {'content-type': 'application/json'},
       credentials: 'same-origin',
