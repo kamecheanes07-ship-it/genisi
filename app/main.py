@@ -1543,8 +1543,12 @@ def _qwen_payload(payload: dict[str, Any]) -> tuple[list[Any], str]:
         raise HTTPException(422, "تعليمات النموذج غير صالحة أو تجاوزت الحد المسموح")
     for index, low, high in ((6, 0.1, 2.0), (7, 0.05, 1.0), (8, 1, 100)):
         value = data[index]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise HTTPException(422, "إعدادات التوليد خارج النطاق المسموح")
+        if index == 8 and value > high:
+            data[index] = 40
+        elif not low <= value <= high:
+            data[index] = max(low, min(high, value))
     endpoint = str(payload.get("endpoint") or "chat_predict").strip().strip("/") or "chat_predict"
     if endpoint != "chat_predict":
         raise HTTPException(422, "المسار المدعوم هو chat_predict فقط")
