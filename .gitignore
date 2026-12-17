@@ -1,0 +1,22 @@
+# Python virtual environments / caches
+.venv/
+__pycache__/
+*.py[cod]
+
+# Next.js frontend dependencies and generated static export
+web/node_modules/
+web/.next/
+web/build/
+web/.turbo/
+web/AGENTS.md
+web/tsconfig.tsbuildinfo
+
+# Android Gradle build output and local SDK paths
+android-app/.gradle/
+android-app/**/build/
+android-app/local.properties
+
+# Electron desktop app build output and downloaded dependencies
+desktop-app/node_modules/
+desktop-app/release/
+desktop-app/dist/
