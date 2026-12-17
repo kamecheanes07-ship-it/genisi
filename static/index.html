@@ -3119,7 +3119,7 @@ html.dark .genisi-canvas-panel,
 <style id="v28-mobile-copilot">
 .genisi-m-dock { display: none; }
 @media (max-width: 767px) {
-  /* Exact Copilot Mobile Palette (midnight slate + soft radial glow) */
+  /* Exact Copilot Mobile Palette (clean midnight slate, zero purple tint) */
   :root,
   html,
   html.dark,
@@ -3131,11 +3131,25 @@ html.dark .genisi-canvas-panel,
     --c-ink: #eef0f6 !important;
     --c-sub: #b4bac9 !important;
     --c-faint: #848ba0 !important;
-    --c-line: rgba(255, 255, 255, 0.09) !important;
+    --c-line: rgba(255, 255, 255, 0.08) !important;
     --c-card: #1e2130 !important;
     --c-link: #8fb4ff !important;
+    --c-blob-a: transparent !important;
+    --c-blob-b: transparent !important;
     background: #14161f !important;
     color: #eef0f6 !important;
+  }
+
+  /* Kill the desktop purple/pink blobs & home glow on mobile */
+  .blob-a,
+  .blob-b {
+    display: none !important;
+    opacity: 0 !important;
+  }
+  .home-glow {
+    background:
+      radial-gradient(ellipse 80% 38% at 50% 44%, rgba(102, 118, 192, 0.16) 0%, rgba(20, 22, 31, 0) 72%),
+      #14161f !important;
   }
 
   body,
@@ -3146,27 +3160,39 @@ html.dark .genisi-canvas-panel,
     color: #eef0f6 !important;
   }
 
-  /* Soft atmospheric center glow like Copilot home */
+  /* Clean room for the bottom Copilot dock */
   main {
+    padding-bottom: calc(62px + env(safe-area-inset-bottom, 0px)) !important;
     background:
-      radial-gradient(ellipse 75% 42% at 50% 42%, rgba(92, 108, 178, 0.16) 0%, rgba(20, 22, 31, 0) 72%),
+      radial-gradient(ellipse 80% 38% at 50% 44%, rgba(102, 118, 192, 0.15) 0%, rgba(20, 22, 31, 0) 72%),
       #14161f !important;
-    padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
   }
 
-  /* Keep top bar clean & minimal */
+  /* Minimal translucent top header */
   header,
   .chat-header {
-    background: rgba(20, 22, 31, 0.88) !important;
-    border-bottom-color: rgba(255, 255, 255, 0.06) !important;
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: rgba(20, 22, 31, 0.85) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
   }
 
-  /* Hide Get app badge clutter on mobile home to match Copilot's minimal top */
-  .home-top-actions,
-  [aria-label="Get app"] {
-    opacity: 0.9;
+  /* Crisp Home headline */
+  #v20-rotating-headline,
+  .home-glow h1 {
+    font-size: 26px !important;
+    font-weight: 600 !important;
+    letter-spacing: -0.02em !important;
+    color: #f4f6fb !important;
+    text-align: center !important;
+    line-height: 1.25 !important;
+    padding: 0 18px !important;
+  }
+
+  /* Hide disclaimer line under composer so it hugs the bottom dock cleanly */
+  main .text-center.text-faint,
+  main p.text-faint {
+    display: none !important;
   }
 
   /* Floating Copilot-style Composer pill */
@@ -3175,27 +3201,49 @@ html.dark .genisi-canvas-panel,
     background: #1f2232 !important;
     border: 1px solid rgba(255, 255, 255, 0.09) !important;
     border-radius: 28px !important;
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.36) !important;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38) !important;
+    padding: 2px 6px !important;
   }
   .gradient-ring::before,
   .gradient-ring::after {
     display: none !important;
     opacity: 0 !important;
   }
+  .gradient-ring textarea {
+    color: #f2f4f8 !important;
+    font-size: 15.5px !important;
+    padding-top: 9px !important;
+    padding-bottom: 9px !important;
+  }
   .gradient-ring textarea::placeholder {
     color: #8c93a8 !important;
   }
-  .gradient-ring textarea {
-    color: #eef0f6 !important;
+  /* Keep model selector compact on mobile so input gets full width */
+  .gradient-ring button:has(svg) {
+    flex-shrink: 0;
+  }
+  .gradient-ring button {
+    max-width: 132px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  /* User message bubble in cool dark slate */
+  /* User message bubble — exact Copilot cool dark slate */
   .msg-user,
   [data-role="user"] > div {
     background: #272b3b !important;
-    color: #f2f4f8 !important;
+    color: #f4f6fb !important;
     border-radius: 20px !important;
     border: 1px solid rgba(255, 255, 255, 0.06) !important;
+    padding: 10px 15px !important;
+  }
+
+  /* Cards inside Students / Library / Scheduled / Images */
+  main section,
+  main .rounded-2xl,
+  main .rounded-3xl {
+    border-color: rgba(255, 255, 255, 0.08) !important;
   }
 
   /* Sidebar drawer in matching midnight slate */
@@ -3241,8 +3289,8 @@ html.dark .genisi-canvas-panel,
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 18px calc(12px + env(safe-area-inset-bottom, 0px));
-    background: linear-gradient(to top, #14161f 72%, rgba(20, 22, 31, 0));
+    padding: 6px 18px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: linear-gradient(to top, #14161f 78%, rgba(20, 22, 31, 0));
     pointer-events: none;
   }
   .genisi-m-dock > * { pointer-events: auto; }
@@ -3250,12 +3298,12 @@ html.dark .genisi-canvas-panel,
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 42px;
-    height: 42px;
+    width: 44px;
+    height: 44px;
     border-radius: 999px;
     border: none;
     background: transparent;
-    color: #aeb4c4;
+    color: #b4bac9;
     cursor: pointer;
     transition: background 0.15s ease, color 0.15s ease;
   }
@@ -3267,12 +3315,12 @@ html.dark .genisi-canvas-panel,
   .genisi-m-pill {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 5px 7px;
+    gap: 4px;
+    padding: 4px 6px;
     border-radius: 999px;
     background: #212432;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
   }
@@ -3280,18 +3328,18 @@ html.dark .genisi-canvas-panel,
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 48px;
+    width: 52px;
     height: 36px;
     border-radius: 999px;
     border: none;
     background: transparent;
-    color: #9aa2b5;
+    color: #949cb0;
     cursor: pointer;
     transition: background 0.15s ease, color 0.15s ease;
   }
   .genisi-m-tab.is-active {
-    background: rgba(255, 255, 255, 0.13);
-    color: #f4f6fb;
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
   }
 
   /* Mobile + Bottom Sheet (exact Copilot style & palette) */
@@ -3301,7 +3349,7 @@ html.dark .genisi-canvas-panel,
     z-index: 80;
     display: flex;
     align-items: flex-end;
-    background: rgba(8, 10, 16, 0.62);
+    background: rgba(8, 10, 16, 0.64);
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
     animation: genisiFadeIn 0.18s ease-out;
@@ -3311,9 +3359,9 @@ html.dark .genisi-canvas-panel,
     border-radius: 26px 26px 0 0;
     background: #1d202e;
     border-top: 1px solid rgba(255, 255, 255, 0.1);
-    padding: 10px 18px calc(26px + env(safe-area-inset-bottom, 0px));
+    padding: 10px 18px calc(28px + env(safe-area-inset-bottom, 0px));
     color: #eef0f6;
-    box-shadow: 0 -12px 44px rgba(0, 0, 0, 0.52);
+    box-shadow: 0 -12px 44px rgba(0, 0, 0, 0.55);
     animation: genisiSlideUp 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
   }
   .genisi-m-sheet-handle {
