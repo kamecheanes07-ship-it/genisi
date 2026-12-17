@@ -8,9 +8,11 @@ app_port: 8000
 pinned: false
 ---
 
-# Genisi 4 Atlas — Portable Secure Release 58.65.6 — Windows 12 Embedded System Prompt
+# Genisi 4 Atlas — Next.js chat + secure FastAPI backend
 
-Portable Docker/FastAPI application. Hugging Face Spaces is optional as a host. The application uses Hugging Face Hub Dataset `AnesKAM/Genisi-users` for persistent encrypted user data, and can optionally use Hugging Face Inference Providers for model inference.
+The default homepage preserves Genisi's original full-featured interface and visual design, hosted at `/classic` inside a full-viewport Next.js frame. This keeps the original appearance while allowing the app to fill the available screen and adapt to mobile keyboards. The separate responsive Next.js chat remains available at `/next`; it sanitizes rendered Markdown, connects web search through the backend, and includes an owner-gated workspace-agent toggle. Docker statically exports the frontend and FastAPI serves it on the same origin as the API, preserving secure authentication cookies and CSRF paths.
+
+Genisi 4 Atlas remains the connected model and uses the public `Qwen/Qwen3.5-Omni-Offline-Demo` Space. **Genisi 5 Aether** (lightweight/fast) and **Genisi 5 Nexus** (the next giant model) appear in the picker as locked until their integrations are configured. The retired Carbon option is not selectable in either interface; legacy backend code remains only for compatibility with previous deployments.
 
 See [README-AR.md](README-AR.md) for deployment on Render, Railway, VPS, or any Docker host.
 
@@ -28,3 +30,11 @@ Optional status and prompt endpoints are available at `GET /api/windows12/prompt
 The concept is a web-based Windows 12-inspired simulation, not an official Microsoft operating system.
 
 Release 58.65.6: Self-contained Windows 12 design System Prompt embedded in the Genisi application; no external reference file is needed.
+
+Multiple images (up to the six attachment limit) are handled individually: the first is used directly by Atlas, while additional images are separately described and supplied as text for comparison; Carbon uses descriptions for all images. This is not joint image perception and may miss details, adds latency, and stops with an error if an additional image cannot be processed. Descriptions are stored in chat history for follow-up questions. The first Atlas image must be reattached for follow-ups requiring its original pixels.
+
+### 3D Studio
+
+Three-dimensional scenes are created through the chat's `draw_3d` tool when tools are enabled. Genisi 4 Atlas (the existing Qwen language model) generates Three.js code; the code is rendered in an opaque-origin iframe with network access blocked, and the preview can be rotated and exported to GLB. There is no separate 3D composer button or external 3D provider. The language model can still produce invalid or approximate geometry, and generated code may consume browser resources despite the sandbox.
+
+The offline viewer bundles Three.js 0.161.0 (license: `static/three-license.txt`). To rebuild `static/three-viewer.html` from `static/three-viewer-source.js`, install development-only `three@0.161.0` and `esbuild@0.25.5`, then run `node scripts/build-three-viewer.mjs`. No npm dependency is needed at runtime.
