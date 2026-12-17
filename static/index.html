@@ -3119,10 +3119,119 @@ html.dark .genisi-canvas-panel,
 <style id="v28-mobile-copilot">
 .genisi-m-dock { display: none; }
 @media (max-width: 767px) {
-  /* Leave clean room for bottom navigation dock */
-  main {
-    padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+  /* Exact Copilot Mobile Palette (midnight slate + soft radial glow) */
+  :root,
+  html,
+  html.dark,
+  body {
+    --c-canvas: #14161f !important;
+    --c-soft: #1e2130 !important;
+    --c-hover: #282c3d !important;
+    --c-sel-ink: #eef2ff !important;
+    --c-ink: #eef0f6 !important;
+    --c-sub: #b4bac9 !important;
+    --c-faint: #848ba0 !important;
+    --c-line: rgba(255, 255, 255, 0.09) !important;
+    --c-card: #1e2130 !important;
+    --c-link: #8fb4ff !important;
+    background: #14161f !important;
+    color: #eef0f6 !important;
   }
+
+  body,
+  #root,
+  main,
+  .bg-canvas {
+    background-color: #14161f !important;
+    color: #eef0f6 !important;
+  }
+
+  /* Soft atmospheric center glow like Copilot home */
+  main {
+    background:
+      radial-gradient(ellipse 75% 42% at 50% 42%, rgba(92, 108, 178, 0.16) 0%, rgba(20, 22, 31, 0) 72%),
+      #14161f !important;
+    padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  /* Keep top bar clean & minimal */
+  header,
+  .chat-header {
+    background: rgba(20, 22, 31, 0.88) !important;
+    border-bottom-color: rgba(255, 255, 255, 0.06) !important;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
+  /* Hide Get app badge clutter on mobile home to match Copilot's minimal top */
+  .home-top-actions,
+  [aria-label="Get app"] {
+    opacity: 0.9;
+  }
+
+  /* Floating Copilot-style Composer pill */
+  .gradient-ring,
+  .composer-box {
+    background: #1f2232 !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 28px !important;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.36) !important;
+  }
+  .gradient-ring::before,
+  .gradient-ring::after {
+    display: none !important;
+    opacity: 0 !important;
+  }
+  .gradient-ring textarea::placeholder {
+    color: #8c93a8 !important;
+  }
+  .gradient-ring textarea {
+    color: #eef0f6 !important;
+  }
+
+  /* User message bubble in cool dark slate */
+  .msg-user,
+  [data-role="user"] > div {
+    background: #272b3b !important;
+    color: #f2f4f8 !important;
+    border-radius: 20px !important;
+    border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  }
+
+  /* Sidebar drawer in matching midnight slate */
+  .drawer-panel,
+  .drawer-panel > * {
+    background: #181b26 !important;
+    color: #eef0f6 !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.07) !important;
+  }
+
+  /* Mobile Canvas panel in matching Copilot slate */
+  .genisi-canvas-panel {
+    position: fixed !important;
+    inset: 0 0 0 auto !important;
+    width: 100% !important;
+    max-width: 420px !important;
+    z-index: 60 !important;
+    background: #14161f !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.09) !important;
+  }
+  .genisi-canvas-header {
+    background: #1a1d2a !important;
+    border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+  }
+  .genisi-quiz-card,
+  .genisi-fc-card {
+    background: #1e2130 !important;
+    border-color: rgba(255, 255, 255, 0.09) !important;
+  }
+  .genisi-quiz-opt {
+    background: #262a3b !important;
+    border-color: rgba(255, 255, 255, 0.08) !important;
+    color: #eef0f6 !important;
+  }
+
+  /* Bottom Navigation Dock (exact Copilot mobile layout) */
   .genisi-m-dock {
     position: fixed;
     left: 0;
@@ -3132,8 +3241,8 @@ html.dark .genisi-canvas-panel,
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 18px calc(10px + env(safe-area-inset-bottom, 0px));
-    background: linear-gradient(to top, rgba(16, 10, 20, 0.94) 65%, rgba(16, 10, 20, 0));
+    padding: 8px 18px calc(12px + env(safe-area-inset-bottom, 0px));
+    background: linear-gradient(to top, #14161f 72%, rgba(20, 22, 31, 0));
     pointer-events: none;
   }
   .genisi-m-dock > * { pointer-events: auto; }
@@ -3146,24 +3255,24 @@ html.dark .genisi-canvas-panel,
     border-radius: 999px;
     border: none;
     background: transparent;
-    color: var(--c-sub, #c4c7c5);
+    color: #aeb4c4;
     cursor: pointer;
     transition: background 0.15s ease, color 0.15s ease;
   }
   .genisi-m-dock-btn:active,
   .genisi-m-dock-btn:hover {
-    background: rgba(255,255,255,0.08);
-    color: var(--c-ink, #fff);
+    background: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
   }
   .genisi-m-pill {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 8px;
+    padding: 5px 7px;
     border-radius: 999px;
-    background: rgba(34, 24, 42, 0.92);
-    border: 1px solid rgba(255,255,255,0.1);
-    box-shadow: 0 6px 24px rgba(0,0,0,0.42);
+    background: #212432;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
   }
@@ -3171,53 +3280,54 @@ html.dark .genisi-canvas-panel,
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 46px;
+    width: 48px;
     height: 36px;
     border-radius: 999px;
     border: none;
     background: transparent;
-    color: var(--c-faint, #9aa0a6);
+    color: #9aa2b5;
     cursor: pointer;
     transition: background 0.15s ease, color 0.15s ease;
   }
   .genisi-m-tab.is-active {
-    background: rgba(255,255,255,0.14);
-    color: #fff;
+    background: rgba(255, 255, 255, 0.13);
+    color: #f4f6fb;
   }
-  /* Mobile + Bottom Sheet (Copilot style) */
+
+  /* Mobile + Bottom Sheet (exact Copilot style & palette) */
   .genisi-m-sheet-overlay {
     position: fixed;
     inset: 0;
     z-index: 80;
     display: flex;
     align-items: flex-end;
-    background: rgba(0,0,0,0.52);
-    backdrop-filter: blur(3px);
-    -webkit-backdrop-filter: blur(3px);
+    background: rgba(8, 10, 16, 0.62);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
     animation: genisiFadeIn 0.18s ease-out;
   }
   .genisi-m-sheet {
     width: 100%;
     border-radius: 26px 26px 0 0;
-    background: #1b1322;
-    border-top: 1px solid rgba(255,255,255,0.12);
-    padding: 10px 18px calc(24px + env(safe-area-inset-bottom, 0px));
-    color: var(--c-ink, #f3f0f7);
-    box-shadow: 0 -10px 40px rgba(0,0,0,0.5);
+    background: #1d202e;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 10px 18px calc(26px + env(safe-area-inset-bottom, 0px));
+    color: #eef0f6;
+    box-shadow: 0 -12px 44px rgba(0, 0, 0, 0.52);
     animation: genisiSlideUp 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
   }
   .genisi-m-sheet-handle {
-    width: 38px;
+    width: 40px;
     height: 4px;
     border-radius: 999px;
-    background: rgba(255,255,255,0.22);
-    margin: 0 auto 16px;
+    background: rgba(255, 255, 255, 0.22);
+    margin: 0 auto 18px;
   }
   .genisi-m-tiles {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 10px;
-    margin-bottom: 14px;
+    margin-bottom: 16px;
   }
   .genisi-m-tile {
     display: flex;
@@ -3225,16 +3335,16 @@ html.dark .genisi-canvas-panel,
     align-items: center;
     justify-content: center;
     gap: 8px;
-    height: 82px;
+    height: 84px;
     border-radius: 18px;
-    border: 1px solid rgba(255,255,255,0.08);
-    background: rgba(255,255,255,0.07);
-    color: #f3f0f7;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: #2a2e40;
+    color: #eef0f6;
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
   }
-  .genisi-m-tile:active { background: rgba(255,255,255,0.14); }
+  .genisi-m-tile:active { background: #34394f; }
   .genisi-m-actions {
     display: flex;
     flex-direction: column;
@@ -3249,13 +3359,13 @@ html.dark .genisi-canvas-panel,
     border: none;
     border-radius: 14px;
     background: transparent;
-    color: #f3f0f7;
+    color: #eef0f6;
     font-size: 15px;
     font-weight: 450;
     text-align: start;
     cursor: pointer;
   }
-  .genisi-m-action:active { background: rgba(255,255,255,0.08); }
+  .genisi-m-action:active { background: rgba(255, 255, 255, 0.08); }
   @keyframes genisiSlideUp {
     from { transform: translateY(100%); }
     to { transform: translateY(0); }
