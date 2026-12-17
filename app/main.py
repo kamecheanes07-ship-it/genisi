@@ -2250,20 +2250,25 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
     """Call free unlimited Txt2video API directly from Python with generous timeout and clean retry."""
     clean_ratio = ratio if ratio in {"auto", "1:1", "16:9", "9:16", "4:3", "3:4"} else "auto"
     sound_str = "true" if sound else "false"
-    prompt_variants = [_trim_prompt_cleanly(prompt, 950)]
-    if len(prompt_variants[0]) > 520:
-        prompt_variants.append(_trim_prompt_cleanly(prompt, 500))
+    base_prompt = _trim_prompt_cleanly(prompt, 950)
+    short_prompt = _trim_prompt_cleanly(prompt, 480)
+    # Use 5s duration so upstream Cloudflare proxy doesn't time out with HTTP 524 (>100s),
+    # and always allow a second retry on transient 524/502/503/504 errors.
+    attempts = [
+        (base_prompt, "5", sound_str),
+        (short_prompt, "5", sound_str),
+    ]
 
     last_err = "تعذر الاتصال بخدمة الفيديو"
-    req_timeout = httpx.Timeout(connect=25.0, read=300.0, write=30.0, pool=30.0)
+    req_timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
     async with httpx.AsyncClient(timeout=req_timeout, follow_redirects=True) as client:
-        for attempt_idx, cur_prompt in enumerate(prompt_variants):
+        for attempt_idx, (cur_prompt, cur_dur, cur_audio) in enumerate(attempts):
             try:
                 vid_params: dict[str, Any] = {
                     "prompt": cur_prompt,
-                    "duration": "10",
+                    "duration": cur_dur,
                     "ratio": "16:9" if clean_ratio == "auto" else clean_ratio,
-                    "audio": sound_str,
+                    "audio": cur_audio,
                 }
                 r = await client.get(
                     "https://prexzyapis.com/ai/hapgeta-video",
@@ -2288,7 +2293,7 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
                 ):
                     msg = str((data or {}).get("message") or (data or {}).get("error") or f"HTTP {r.status_code}")
                     last_err = msg[:220]
-                    if attempt_idx + 1 < len(prompt_variants):
+                    if attempt_idx + 1 < len(attempts):
                         await asyncio.sleep(1.5)
                         continue
                     raise RuntimeError(last_err)
@@ -2325,7 +2330,7 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
                 ).strip()
                 if not task_key:
                     last_err = "لم تُرجع خدمة الفيديو رابط videoUrl صالحاً"
-                    if attempt_idx + 1 < len(prompt_variants):
+                    if attempt_idx + 1 < len(attempts):
                         await asyncio.sleep(1.5)
                         continue
                     raise RuntimeError(last_err)
@@ -2364,7 +2369,7 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
                 raise RuntimeError("انتهت مهلة انتظار توليد الفيديو")
             except Exception as exc:
                 last_err = str(exc)[:220]
-                if attempt_idx + 1 < len(prompt_variants):
+                if attempt_idx + 1 < len(attempts):
                     await asyncio.sleep(1.5)
                     continue
                 raise RuntimeError(last_err) from exc
