@@ -46,8 +46,8 @@ SESSION_COOKIE = "genisi_session"
 CSRF_COOKIE = "genisi_csrf"
 SESSION_TTL = 14 * 24 * 60 * 60
 CHALLENGE_TTL = 180
-MEDIA_TTL_DAYS = max(1, int(float(os.getenv("GENISI_MEDIA_TTL_DAYS", "15"))))
-MEDIA_TTL_SECONDS = int(float(os.getenv("GENISI_MEDIA_TTL_DAYS", "15")) * 24 * 60 * 60)
+MEDIA_TTL_DAYS = max(1, int(float(os.getenv("GENISI_MEDIA_TTL_DAYS", "36500"))))
+MEDIA_TTL_SECONDS = int(float(os.getenv("GENISI_MEDIA_TTL_DAYS", "36500")) * 24 * 60 * 60)
 MAX_MEDIA_FILE_BYTES = max(1024 * 1024, int(os.getenv("GENISI_MAX_MEDIA_BYTES", str(25 * 1024 * 1024))))
 MAX_USER_MEDIA_ITEMS = max(20, int(os.getenv("GENISI_MAX_USER_MEDIA_ITEMS", "250")))
 MEDIA_TOUCH_MIN_INTERVAL = 1800
@@ -1106,6 +1106,8 @@ def purge_expired_user_media(uid: str, now_ts: float | None = None) -> list[str]
 
 
 def cleanup_all_expired_media(now_ts: float | None = None) -> dict[str, int]:
+    """Disabled: keep all user conversations, images, videos, and audio permanently."""
+    return {"checked": 0, "deleted": 0}
     """Scan accounts and delete media files unused for >= 15 days even for offline users."""
     store = _store()
     checked = 0

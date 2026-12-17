@@ -55,6 +55,7 @@ APP_NAME = "AnesNT Genisi"
 SESSION_SECRET = os.getenv("SESSION_SECRET", "")
 ENVIRONMENT = os.getenv("ENVIRONMENT", "production").lower()
 QWEN_OMNI_SPACE_URL = "https://qwen-qwen3-5-omni-offline-demo.hf.space"
+QWEN_OMNI_ONLINE_SPACE_URL = "https://qwen-qwen3-5-omni-online-demo.hf.space"
 OMEGATECH_AI_BASE_URL = os.getenv("OMEGATECH_AI_BASE_URL", "https://api.omegatech.app/api/ai").rstrip("/")
 STEPAUDIO_MUSIC_SPACE_URL = os.getenv("STEPAUDIO_MUSIC_SPACE_URL", "https://stepfun-ai-stepaudio-3-music.hf.space").rstrip("/")
 VOXCPM_SPACE_URL = os.getenv("VOXCPM_SPACE_URL", "https://openbmb-voxcpm-demo.hf.space").rstrip("/")
@@ -1573,8 +1574,16 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
         latest_data = ""
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
-                space_url = QWEN_OMNI_SPACE_URL
-                call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
+                use_online = bool(payload.get("live") or payload.get("online"))
+                space_url = QWEN_OMNI_ONLINE_SPACE_URL if use_online else QWEN_OMNI_SPACE_URL
+                try:
+                    call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
+                except Exception:
+                    if use_online:
+                        space_url = QWEN_OMNI_SPACE_URL
+                        call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
+                    else:
+                        raise
                 async with client.stream(
                     "GET", f"{call_url}/{event_id}",
                     headers=_hf_space_headers(space_url, accept="text/event-stream"), timeout=180.0,
