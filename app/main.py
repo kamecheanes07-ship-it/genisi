@@ -176,6 +176,9 @@ async def startup() -> None:
     await asyncio.to_thread(initialize_genisi_auth)
     if _cleanup_task is None or _cleanup_task.done():
         _cleanup_task = asyncio.create_task(_periodic_media_cleanup_loop())
+    global _scheduler_task
+    if _scheduler_task is None or _scheduler_task.done():
+        _scheduler_task = asyncio.create_task(_scheduler_loop())
     # The Windows 12 design prompt is part of the application code. No Dataset,
     # HTML file, or user attachment is read to activate this design mode.
     prompt_info = windows12_prompt_metadata()
@@ -191,6 +194,8 @@ async def shutdown() -> None:
     global _cleanup_task
     if _cleanup_task and not _cleanup_task.done():
         _cleanup_task.cancel()
+    if _scheduler_task and not _scheduler_task.done():
+        _scheduler_task.cancel()
 
 
 @app.get("/classic", response_class=HTMLResponse)
@@ -2697,6 +2702,204 @@ async def tool_read_url_python(request: Request, payload: dict[str, Any] = Body(
 
 
 # The secure router owns registration, login, logout, preferences, history and account health.
+
+# ---------------- Persistent Server-Side Scheduled Actions ----------------
+_SCHEDULER_PATH = Path("/app/data/scheduled_jobs.json") if Path("/app").exists() else Path("data/scheduled_jobs.json")
+_scheduler_task: asyncio.Task | None = None
+_scheduler_lock = threading.Lock()
+
+
+def _sched_load() -> list[dict[str, Any]]:
+    try:
+        if _SCHEDULER_PATH.is_file():
+            data = json.loads(_SCHEDULER_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _sched_save(jobs: list[dict[str, Any]]) -> None:
+    try:
+        _SCHEDULER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _SCHEDULER_PATH.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _sched_owner_id(request: Request) -> str:
+    try:
+        u = current_user(request)
+        if u and u.get("id"):
+            return str(u["id"])
+    except Exception:
+        pass
+    cid = str(request.headers.get("x-client-id") or request.query_params.get("client_id") or "").strip()
+    return cid[:64] if cid else "default"
+
+
+async def _run_scheduled_job_prompt(prompt: str) -> str:
+    now_iso = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    sys_msg = (
+        f"You are Genisi executing a scheduled task at {now_iso}. "
+        "Provide a clear, complete, well-structured report or answer in the same language as the prompt."
+    )
+    data = [prompt[:30000], None, None, None, [], sys_msg, 0.6, 0.9, 40]
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
+        space_url = QWEN_OMNI_SPACE_URL
+        call_url, event_id = await _start_qwen_gradio_call(client, data, "chat_predict", space_url)
+        latest = ""
+        async with client.stream(
+            "GET",
+            f"{call_url}/{event_id}",
+            headers=_hf_space_headers(space_url, accept="text/event-stream"),
+            timeout=180.0,
+        ) as upstream:
+            if upstream.status_code >= 400:
+                raise RuntimeError(f"HTTP {upstream.status_code}")
+            async with aclosing(_qwen_sse_events(upstream)) as events:
+                async for item in events:
+                    if item is None:
+                        continue
+                    event, raw_data, _ = item
+                    if event == "error":
+                        raise RuntimeError("upstream error")
+                    if event not in {"generating", "complete"}:
+                        continue
+                    if raw_data and raw_data != "null":
+                        with suppress(ValueError, TypeError):
+                            txt = _extract_qwen_assistant_text(json.loads(raw_data))
+                            if txt:
+                                latest = txt
+                    if event == "complete":
+                        break
+        return latest or "تم تنفيذ المهمة بنجاح ولكن لم يُرجع النموذج نصاً."
+
+
+async def _execute_one_scheduled_job(job_id: str) -> None:
+    with _scheduler_lock:
+        jobs = _sched_load()
+        target = next((j for j in jobs if j.get("id") == job_id), None)
+        if not target:
+            return
+        target["status"] = "running"
+        prompt = str(target.get("prompt") or "")
+        cadence = str(target.get("cadence") or "once")
+        _sched_save(jobs)
+    try:
+        result_text = await _run_scheduled_job_prompt(prompt)
+        status = "completed"
+        err = ""
+    except Exception as exc:
+        result_text = ""
+        status = "failed"
+        err = str(exc)[:300]
+    now_ts = time.time()
+    with _scheduler_lock:
+        jobs = _sched_load()
+        target = next((j for j in jobs if j.get("id") == job_id), None)
+        if not target:
+            return
+        target["last_run_at"] = now_ts
+        if result_text:
+            target["last_result"] = result_text[:40000]
+        target["last_error"] = err
+        if cadence == "daily":
+            target["next_run_ts"] = max(float(target.get("next_run_ts") or now_ts) + 86400, now_ts + 3600)
+            target["status"] = "pending"
+        elif cadence == "weekly":
+            target["next_run_ts"] = max(float(target.get("next_run_ts") or now_ts) + 604800, now_ts + 3600)
+            target["status"] = "pending"
+        else:
+            target["status"] = status
+        _sched_save(jobs)
+
+
+async def _scheduler_loop() -> None:
+    while True:
+        try:
+            now_ts = time.time()
+            due_ids: list[str] = []
+            with _scheduler_lock:
+                for j in _sched_load():
+                    if j.get("status") == "pending" and float(j.get("next_run_ts") or 0) <= now_ts:
+                        due_ids.append(str(j["id"]))
+            for jid in due_ids:
+                await _execute_one_scheduled_job(jid)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        await asyncio.sleep(30)
+
+
+@app.get("/api/scheduled")
+async def list_scheduled_jobs(request: Request) -> dict[str, Any]:
+    owner = _sched_owner_id(request)
+    with _scheduler_lock:
+        jobs = [j for j in _sched_load() if j.get("owner") == owner]
+    jobs.sort(key=lambda x: float(x.get("created_at") or 0), reverse=True)
+    return {"ok": True, "jobs": jobs}
+
+
+@app.post("/api/scheduled")
+async def create_scheduled_job(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    owner = _sched_owner_id(request)
+    prompt = str(payload.get("prompt") or "").strip()[:4000]
+    if not prompt:
+        raise HTTPException(422, "وصف المهمة مطلوب")
+    cadence = str(payload.get("cadence") or "once").strip().lower()
+    if cadence not in {"once", "daily", "weekly"}:
+        cadence = "once"
+    now_ts = time.time()
+    try:
+        next_run_ts = float(payload.get("next_run_ts") or (now_ts + 60))
+    except (TypeError, ValueError):
+        next_run_ts = now_ts + 60
+    job = {
+        "id": f"sch_{uuid.uuid4().hex[:12]}",
+        "owner": owner,
+        "title": str(payload.get("title") or prompt[:60]).strip()[:80],
+        "prompt": prompt,
+        "cadence": cadence,
+        "next_run_ts": next_run_ts,
+        "status": "pending",
+        "last_run_at": None,
+        "last_result": "",
+        "last_error": "",
+        "created_at": now_ts,
+    }
+    with _scheduler_lock:
+        jobs = _sched_load()
+        jobs.append(job)
+        _sched_save(jobs[-200:])
+    return {"ok": True, "job": job}
+
+
+@app.post("/api/scheduled/{job_id}/run")
+async def run_scheduled_job_now(job_id: str, request: Request) -> dict[str, Any]:
+    owner = _sched_owner_id(request)
+    with _scheduler_lock:
+        target = next((j for j in _sched_load() if j.get("id") == job_id and j.get("owner") == owner), None)
+    if not target:
+        raise HTTPException(404, "المهمة غير موجودة")
+    asyncio.create_task(_execute_one_scheduled_job(job_id))
+    return {"ok": True, "status": "running", "id": job_id}
+
+
+@app.delete("/api/scheduled/{job_id}")
+async def delete_scheduled_job(job_id: str, request: Request) -> dict[str, Any]:
+    owner = _sched_owner_id(request)
+    with _scheduler_lock:
+        jobs = _sched_load()
+        new_jobs = [j for j in jobs if not (j.get("id") == job_id and j.get("owner") == owner)]
+        if len(new_jobs) == len(jobs):
+            raise HTTPException(404, "المهمة غير موجودة")
+        _sched_save(new_jobs)
+    return {"ok": True}
+
+
 app.include_router(genisi_auth_router)
 
 
