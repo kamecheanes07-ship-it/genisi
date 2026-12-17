@@ -1576,14 +1576,15 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
             async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
                 use_online = bool(payload.get("live") or payload.get("online"))
                 space_url = QWEN_OMNI_ONLINE_SPACE_URL if use_online else QWEN_OMNI_SPACE_URL
+                call_url, event_id = None, None
                 try:
                     call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
-                except Exception:
+                except Exception as _exc:
                     if use_online:
                         space_url = QWEN_OMNI_SPACE_URL
                         call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
                     else:
-                        raise
+                        raise _exc
                 async with client.stream(
                     "GET", f"{call_url}/{event_id}",
                     headers=_hf_space_headers(space_url, accept="text/event-stream"), timeout=180.0,
@@ -2393,6 +2394,12 @@ async def _execute_video_job(task_id: str, prompt: str, ratio: str, sound: bool)
         job["step"] = "generating"
         mp4_bytes, remote_url = await _generate_video_via_rest_api(prompt, ratio, sound)
         if mp4_bytes:
+            try:
+                _vdir = Path("/app/data/videos") if Path("/app").exists() else Path("data/videos")
+                _vdir.mkdir(parents=True, exist_ok=True)
+                (_vdir / f"{task_id}.mp4").write_bytes(mp4_bytes)
+            except Exception:
+                pass
             job.update(
                 {
                     "status": "succeeded",
@@ -2505,6 +2512,14 @@ async def model_video_file(task_id: str, request: Request) -> Response:
     clean_id = re.sub(r"[^A-Za-z0-9_-]", "", task_id or "")[:64]
     job = _video_jobs.get(clean_id)
     raw = job.get("bytes") if isinstance(job, dict) else None
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        try:
+            _vdir = Path("/app/data/videos") if Path("/app").exists() else Path("data/videos")
+            _vf = _vdir / f"{clean_id}.mp4"
+            if _vf.is_file():
+                raw = _vf.read_bytes()
+        except Exception:
+            raw = None
     if not isinstance(raw, (bytes, bytearray)) or not raw:
         raise HTTPException(404, "ملف الفيديو غير موجود أو انتهت صلاحيته المؤقتة")
     mime = str(job.get("mime") or "video/mp4")
