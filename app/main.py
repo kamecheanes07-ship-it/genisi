@@ -3251,6 +3251,24 @@ async def delete_scheduled_job(job_id: str, request: Request) -> dict[str, Any]:
 
 
 
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F000-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U00002300-\U000023FF"
+    "\U00002B00-\U00002BFF"
+    "\U0000FE00-\U0000FE0F"
+    "\U0000200D"
+    "\U000020E3"
+    "]+",
+    flags=re.UNICODE,
+)
+
+
+def _strip_emojis(text: str) -> str:
+    return re.sub(r"[ \t]{2,}", " ", _EMOJI_RE.sub("", text or "")).strip()
+
+
 _MALE_TTS_VOICES = {
     "ar": ("ar-SA-HamedNeural", "+12%", "-2Hz"),
     "en": ("en-US-GuyNeural", "+6%", "-1Hz"),
@@ -3263,7 +3281,7 @@ _MALE_TTS_VOICES = {
 @app.get("/api/tts")
 async def fast_tts(text: str = "", lang: str = "ar") -> Response:
     """Fast natural MALE neural TTS MP3 endpoint for Genisi Live (edge-tts with Google TTS fallback)."""
-    clean = re.sub(r"\s+", " ", (text or "").strip())[:320]
+    clean = re.sub(r"\s+", " ", _strip_emojis(text or "")).strip()[:320]
     if not clean:
         raise HTTPException(422, "text required")
     tl = lang.strip().lower()[:5]
