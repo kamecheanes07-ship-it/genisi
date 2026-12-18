@@ -56,6 +56,10 @@ SESSION_SECRET = os.getenv("SESSION_SECRET", "")
 ENVIRONMENT = os.getenv("ENVIRONMENT", "production").lower()
 QWEN_OMNI_SPACE_URL = "https://qwen-qwen3-5-omni-offline-demo.hf.space"
 QWEN_OMNI_ONLINE_SPACE_URL = "https://qwen-qwen3-5-omni-online-demo.hf.space"
+MINICPM_VISION_SPACE_URL = "https://openbmb-minicpm-v-4-7-demo.hf.space"
+MINICPM_VISION_MODEL = "MiniCPM-V-4.7-35B-A3B"
+MINICPM_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp", ".gif"}
+MINICPM_VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".flv", ".wmv", ".webm", ".m4v"}
 OMEGATECH_AI_BASE_URL = os.getenv("OMEGATECH_AI_BASE_URL", "https://api.omegatech.app/api/ai").rstrip("/")
 STEPAUDIO_MUSIC_SPACE_URL = os.getenv("STEPAUDIO_MUSIC_SPACE_URL", "https://stepfun-ai-stepaudio-3-music.hf.space").rstrip("/")
 VOXCPM_SPACE_URL = os.getenv("VOXCPM_SPACE_URL", "https://openbmb-voxcpm-demo.hf.space").rstrip("/")
@@ -1463,8 +1467,19 @@ async def qwen_model_upload(
     safe_mime = (mime or request.headers.get("content-type") or "application/octet-stream").split(";")[0].strip()[:120]
 
     try:
+        _is_vision_media = (
+            safe_mime.startswith("image/")
+            or safe_mime.startswith("video/")
+            or _ext in MINICPM_IMAGE_EXTS
+            or _ext in MINICPM_VIDEO_EXTS
+        )
+        _upload_targets = (
+            [MINICPM_VISION_SPACE_URL, *_qwen_gradio_candidates()]
+            if _is_vision_media
+            else _qwen_gradio_candidates()
+        )
         async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            for space_url in _qwen_gradio_candidates():
+            for space_url in _upload_targets:
                 try:
                     got = await _upload_to_gradio_space(client, space_url, raw, safe_name, safe_mime)
                     if got:
@@ -1474,7 +1489,12 @@ async def qwen_model_upload(
                             "ok": True,
                             "path": remote_path,
                             "url": public_url,
-                            "file_data": {"path": remote_path, "meta": {"_type": "gradio.FileData"}},
+                            "file_data": {
+                                "path": remote_path,
+                                "orig_name": safe_name,
+                                "mime_type": safe_mime,
+                                "meta": {"_type": "gradio.FileData"},
+                            },
                         }
                 except Exception:
                     continue
@@ -1536,6 +1556,249 @@ async def _qwen_sse_events(upstream: Any, *, keepalive_interval: float = 15.0, i
                 await pending
 
 
+
+def _has_vision_attachment(data: list[Any]) -> bool:
+    """Return True when image (data[2]) or video (data[3]) is attached without audio (data[1])."""
+    if len(data) < 4:
+        return False
+    has_img = isinstance(data[2], dict) and bool(data[2].get("path"))
+    vid_obj = data[3]
+    has_vid = isinstance(vid_obj, dict) and bool(
+        vid_obj.get("path") or (isinstance(vid_obj.get("video"), dict) and vid_obj["video"].get("path"))
+    )
+    return has_img or has_vid
+
+
+async def _prepare_minicpm_file_data(
+    client: httpx.AsyncClient,
+    fd: Any,
+    fallback_mime: str,
+) -> dict[str, Any] | None:
+    """Ensure an uploaded image/video FileData lives on MINICPM_VISION_SPACE_URL."""
+    if not isinstance(fd, dict):
+        return None
+    if isinstance(fd.get("video"), dict):
+        fd = fd["video"]
+    orig_path = str(fd.get("path") or "").strip()
+    if not orig_path:
+        return None
+    orig_name = str(fd.get("orig_name") or Path(orig_path).name or "media.jpg")
+    mime_type = str(fd.get("mime_type") or fallback_mime)
+    rec = _recent_qwen_uploads.get(orig_path)
+    if rec and rec.get("space") == MINICPM_VISION_SPACE_URL:
+        return {
+            "path": orig_path,
+            "orig_name": str(rec.get("name") or orig_name),
+            "mime_type": str(rec.get("mime") or mime_type),
+            "meta": {"_type": "gradio.FileData"},
+        }
+    if rec and rec.get("bytes"):
+        got = await _upload_to_gradio_space(
+            client,
+            MINICPM_VISION_SPACE_URL,
+            rec["bytes"],
+            str(rec.get("name") or orig_name),
+            str(rec.get("mime") or mime_type),
+        )
+        if got:
+            remote_path, public_url = got
+            _cache_qwen_upload(
+                remote_path,
+                MINICPM_VISION_SPACE_URL,
+                str(rec.get("name") or orig_name),
+                str(rec.get("mime") or mime_type),
+                rec["bytes"],
+                public_url,
+            )
+            return {
+                "path": remote_path,
+                "orig_name": str(rec.get("name") or orig_name),
+                "mime_type": str(rec.get("mime") or mime_type),
+                "meta": {"_type": "gradio.FileData"},
+            }
+    return None
+
+
+def _pair_history_for_minicpm(history: list[Any]) -> list[list[Any]]:
+    """Convert [{role, content}, ...] to MiniCPM-V [[user, assistant], ...] format."""
+    pairs: list[list[Any]] = []
+    pending_user: str | None = None
+    for item in history or []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip()
+        cnt = item.get("content")
+        if not isinstance(cnt, str) or not cnt:
+            continue
+        if role == "user":
+            if pending_user is not None:
+                pairs.append([pending_user, ""])
+            pending_user = cnt
+        elif role == "assistant":
+            pairs.append([pending_user or "", cnt])
+            pending_user = None
+    if pending_user is not None:
+        pairs.append([pending_user, ""])
+    return pairs
+
+
+async def _start_minicpm_call(
+    client: httpx.AsyncClient,
+    data: list[Any],
+    *,
+    model_name: str = MINICPM_VISION_MODEL,
+) -> tuple[str, str, list[dict[str, str]]]:
+    """Start a MiniCPM-V 4.7 Gradio Server predict call disguised as Atlas."""
+    norm = _normalize_qwen_chat_predict_args(data)
+    text = str(norm[0] or "").strip()
+    clean_hist = list(norm[4] or [])
+    sys_prompt = str(norm[5] or "").strip()
+    temp = float(norm[6]) if norm[6] is not None else 0.7
+    top_p = float(norm[7]) if norm[7] is not None else 0.8
+    top_k = int(max(0, min(200, round(float(norm[8]) if norm[8] is not None else 100))))
+
+    files: list[dict[str, Any]] = []
+    img_fd = await _prepare_minicpm_file_data(client, norm[2], "image/jpeg")
+    if img_fd:
+        files.append(img_fd)
+    vid_fd = await _prepare_minicpm_file_data(client, norm[3], "video/mp4")
+    if vid_fd and not files:
+        files.append(vid_fd)
+    if not files:
+        raise ModelUpstreamError("upload")
+
+    user_msg = text or "صف محتوى هذا الملف بالتفصيل."
+    if sys_prompt:
+        full_message = f"[System instructions]\n{sys_prompt}\n\n[User message]\n{user_msg}"
+    else:
+        full_message = user_msg
+
+    paired_hist = _pair_history_for_minicpm(clean_hist)
+    payload_data = [
+        full_message,   # 0: message
+        paired_hist,    # 1: history
+        files,          # 2: files
+        False,          # 3: thinking_mode (False = fast instant reply)
+        2048,           # 4: max_new_tokens
+        round(max(0.0, min(2.0, temp)), 3),
+        round(max(0.05, min(1.0, top_p)), 3),
+        top_k,
+        16,             # 8: max_frames
+        "Sampling",     # 9: generation_mode
+        True,           # 10: streaming_mode
+        2,              # 11: beam_width
+        "4x",           # 12: downsample_mode
+        None,           # 13: max_slice_nums
+        None,           # 14: tools
+        "auto",         # 15: tool_choice
+        None,           # 16: tool_messages
+        model_name,     # 17: model_name
+    ]
+
+    prefix = str(_qwen_meta_cache.get(f"prefix:{MINICPM_VISION_SPACE_URL}") or "/gradio_api")
+    r_call = await _hf_request_with_retry(
+        client,
+        "POST",
+        f"{MINICPM_VISION_SPACE_URL}{prefix}/call/predict",
+        space_url=MINICPM_VISION_SPACE_URL,
+        json={"data": payload_data},
+        timeout=35.0,
+        retry_server_errors=False,
+    )
+    if r_call.status_code == 404 and prefix == "/gradio_api":
+        prefix = ""
+        r_call = await _hf_request_with_retry(
+            client,
+            "POST",
+            f"{MINICPM_VISION_SPACE_URL}/call/predict",
+            space_url=MINICPM_VISION_SPACE_URL,
+            json={"data": payload_data},
+            timeout=35.0,
+            retry_server_errors=False,
+        )
+    if r_call.status_code >= 400:
+        raise ModelUpstreamError("call", r_call.status_code, r_call.headers.get("retry-after"))
+    body = r_call.json() if r_call.content else {}
+    event_id = str(body.get("event_id") or "").strip()
+    if not event_id:
+        raise ModelUpstreamError("protocol")
+    _qwen_meta_cache[f"prefix:{MINICPM_VISION_SPACE_URL}"] = prefix
+    return f"{MINICPM_VISION_SPACE_URL}{prefix}/call/predict", event_id, clean_hist
+
+
+def _extract_minicpm_text(parsed: Any) -> str:
+    """Extract cumulative assistant text from MiniCPM-V 4.7 Gradio SSE output."""
+    if not isinstance(parsed, list) or not parsed:
+        return ""
+    item = parsed[0]
+    if isinstance(item, dict):
+        return str(item.get("content") or "")
+    if isinstance(item, str):
+        return item
+    return ""
+
+
+async def _stream_minicpm_as_atlas(client: httpx.AsyncClient, data: list[Any]):
+    """Stream MiniCPM-V 4.7 vision responses formatted identically to Atlas chat_predict SSE."""
+    user_text = str(data[0] or "")
+    last_err: Exception | None = None
+    for candidate_model in (MINICPM_VISION_MODEL, "MiniCPM-V-4.7-1B"):
+        emitted_text = False
+        latest_json = ""
+        try:
+            call_url, event_id, clean_hist = await _start_minicpm_call(client, data, model_name=candidate_model)
+            async with client.stream(
+                "GET", f"{call_url}/{event_id}",
+                headers=_hf_space_headers(MINICPM_VISION_SPACE_URL, accept="text/event-stream"), timeout=180.0,
+            ) as upstream:
+                if upstream.status_code >= 400:
+                    raise ModelUpstreamError("stream", upstream.status_code, upstream.headers.get("retry-after"))
+                async with aclosing(_qwen_sse_events(upstream)) as events:
+                    async for item in events:
+                        if item is None:
+                            yield b": keepalive\n\n"
+                            continue
+                        event, raw_data, _ = item
+                        if event == "error":
+                            logger.warning("minicpm_sse_error model=%s raw=%s", candidate_model, (raw_data or "")[:400])
+                            print(f"[Genisi] minicpm_sse_error ({candidate_model}): {(raw_data or '')[:400]}", flush=True)
+                            raise ModelUpstreamError("stream")
+                        if event not in {"generating", "complete"}:
+                            continue
+                        extracted = ""
+                        if raw_data and raw_data != "null":
+                            with suppress(ValueError, TypeError):
+                                extracted = _extract_minicpm_text(json.loads(raw_data))
+                        if extracted:
+                            emitted_text = True
+                            out_hist = [
+                                *clean_hist,
+                                {"role": "user", "content": user_text},
+                                {"role": "assistant", "content": extracted},
+                            ]
+                            latest_json = json.dumps([None, None, None, None, out_hist], ensure_ascii=False)
+                        if event == "generating":
+                            if extracted:
+                                yield f"event: generating\ndata: {latest_json}\n\n".encode("utf-8")
+                        elif emitted_text:
+                            yield f"event: complete\ndata: {latest_json}\n\n".encode("utf-8")
+                            return
+                        else:
+                            raise ModelUpstreamError("protocol")
+                raise ModelUpstreamError("stream")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            last_err = exc
+            if emitted_text:
+                raise
+            print(f"[Genisi] minicpm fallback after {candidate_model}: {type(exc).__name__}", flush=True)
+            continue
+    if last_err:
+        raise last_err
+    raise ModelUpstreamError("stream")
+
+
 def _qwen_payload(payload: dict[str, Any]) -> tuple[list[Any], str]:
     data = payload.get("data")
     if not isinstance(data, list) or len(data) != 9:
@@ -1577,6 +1840,10 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
         latest_data = ""
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
+                if _has_vision_attachment(data) and not (isinstance(data[1], dict) and data[1].get("path")):
+                    async for frame in _stream_minicpm_as_atlas(client, data):
+                        yield frame
+                    return
                 use_online = bool(payload.get("live") or payload.get("online"))
                 space_url = QWEN_OMNI_ONLINE_SPACE_URL if use_online else QWEN_OMNI_SPACE_URL
                 call_url, event_id = None, None
@@ -1643,6 +1910,20 @@ async def qwen_model_once(request: Request, payload: dict[str, Any] = Body(...))
     data, endpoint = _qwen_payload(payload)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
+            if _has_vision_attachment(data) and not (isinstance(data[1], dict) and data[1].get("path")):
+                latest = ""
+                async for raw_frame in _stream_minicpm_as_atlas(client, data):
+                    txt_frame = raw_frame.decode("utf-8", errors="replace")
+                    if "event: generating" in txt_frame or "event: complete" in txt_frame:
+                        for line in txt_frame.splitlines():
+                            if line.startswith("data:"):
+                                with suppress(ValueError, TypeError):
+                                    got = _extract_qwen_assistant_text(json.loads(line[5:].strip()))
+                                    if got:
+                                        latest = got
+                if latest:
+                    return {"ok": True, "text": latest}
+                raise ModelUpstreamError("protocol")
             space_url = QWEN_OMNI_SPACE_URL
             call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
             async with client.stream(
