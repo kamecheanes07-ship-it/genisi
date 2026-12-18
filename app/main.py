@@ -1471,14 +1471,7 @@ async def qwen_model_upload(
                             "ok": True,
                             "path": remote_path,
                             "url": public_url,
-                            "file_data": {
-                                "path": remote_path,
-                                "url": public_url,
-                                "orig_name": safe_name,
-                                "mime_type": safe_mime,
-                                "size": len(raw),
-                                "meta": {"_type": "gradio.FileData"},
-                            },
+                            "file_data": {"path": remote_path, "meta": {"_type": "gradio.FileData"}},
                         }
                 except Exception:
                     continue
@@ -1605,6 +1598,8 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
                                 continue
                             event, raw_data, block = item
                             if event == "error":
+                                logger.warning("qwen_sse_error raw=%s", (raw_data or "")[:400])
+                                print(f"[Genisi] qwen_sse_error: {(raw_data or '')[:400]}", flush=True)
                                 raise ModelUpstreamError("stream")
                             if event not in {"generating", "complete"}:
                                 continue
