@@ -1684,13 +1684,15 @@ async def _start_minicpm_call(
     is_live_mode = "Genisi Live" in sys_prompt
     if is_live_mode:
         full_message += (
-            "\n\nMANDATORY ARABIC TASHKEEL (إلزامي): إذا كان الرد بالعربية، "
-            "يجب تشكيل كل كلمة عربية تشكيلاً كاملاً ودقيقاً (الفتحة، الضمة، الكسرة، السكون، الشدة، التنوين) "
-            "على الحروف بشكل صحيح تماماً، بدون أي أخطاء إملائية وبدون تكرار الحركات أو دمج حروف لاتينية أو صينية."
+            "\n\nGEMINI-LIVE HUMAN CONVERSATION STYLE (إلزامي): "
+            "تحدّث وكأنك شخص حقيقي ذكي ودود ومتفاعل في مكالمة صوتية مباشرة، وليس قارئاً رسمياً أو آلياً مملّاً. "
+            "اجعل أسلوبك حيّاً ومشوّقاً وسريع البديهة، استخدم تفاعلات طبيعية قصيرة وعلامات ترقيم تعبيرية (، … ! ؟) لتظهر نبرة الصوت والحماس والوقفة الطبيعية، "
+            "واختم أحياناً بسؤال خفيف أو اقتراح يكمّل الحديث بشكل ممتع. "
+            "يجب تشكيل كل كلمة عربية تشكيلاً كاملاً ودقيقاً (الفتحة، الضمة، الكسرة، السكون، الشدة، التنوين) بدون أي أخطاء إملائية أو حروف مكررة أو كلمات صينية أو حروف لاتينية مدمجة."
         )
-    eff_temp = min(temp, 0.2) if is_live_mode else min(temp, 0.45)
-    eff_top_p = min(top_p, 0.75) if is_live_mode else min(top_p, 0.85)
-    eff_top_k = min(top_k, 10) if is_live_mode else top_k
+    eff_temp = min(temp, 0.38) if is_live_mode else min(temp, 0.45)
+    eff_top_p = min(top_p, 0.82) if is_live_mode else min(top_p, 0.85)
+    eff_top_k = min(top_k, 18) if is_live_mode else top_k
 
     paired_hist = _pair_history_for_minicpm(clean_hist)
     payload_data = [
@@ -3249,11 +3251,11 @@ async def delete_scheduled_job(job_id: str, request: Request) -> dict[str, Any]:
 
 
 _MALE_TTS_VOICES = {
-    "ar": ("ar-SA-HamedNeural", "+15%"),
-    "en": ("en-US-GuyNeural", "+8%"),
-    "fr": ("fr-FR-HenriNeural", "+8%"),
-    "es": ("es-ES-AlvaroNeural", "+8%"),
-    "de": ("de-DE-ConradNeural", "+8%"),
+    "ar": ("ar-SA-HamedNeural", "+12%", "-2Hz"),
+    "en": ("en-US-GuyNeural", "+6%", "-1Hz"),
+    "fr": ("fr-FR-HenriNeural", "+6%", "-1Hz"),
+    "es": ("es-ES-AlvaroNeural", "+6%", "-1Hz"),
+    "de": ("de-DE-ConradNeural", "+6%", "-1Hz"),
 }
 
 
@@ -3270,8 +3272,8 @@ async def fast_tts(text: str = "", lang: str = "ar") -> Response:
     # 1) Prefer Microsoft Edge neural MALE voice (reads full Arabic tashkeel cleanly!)
     try:
         import edge_tts  # type: ignore
-        voice_name, rate = _MALE_TTS_VOICES[tl]
-        comm = edge_tts.Communicate(clean, voice_name, rate=rate)
+        voice_name, rate, pitch = _MALE_TTS_VOICES[tl]
+        comm = edge_tts.Communicate(clean, voice_name, rate=rate, pitch=pitch, volume="+4%")
         audio_buf = bytearray()
         async for chunk in comm.stream():
             if chunk.get("type") == "audio" and chunk.get("data"):
