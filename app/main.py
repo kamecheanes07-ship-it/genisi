@@ -2930,6 +2930,37 @@ async def delete_scheduled_job(job_id: str, request: Request) -> dict[str, Any]:
     return {"ok": True}
 
 
+
+@app.get("/api/tts")
+async def fast_tts(text: str = "", lang: str = "ar") -> Response:
+    """Fast zero-dependency streaming TTS MP3 endpoint for instant Live Voice playback (ar/en/fr)."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())[:240]
+    if not clean:
+        raise HTTPException(422, "text required")
+    tl = lang.strip().lower()[:5]
+    if tl not in {"ar", "en", "fr", "es", "de"}:
+        tl = "ar" if re.search(r"[\u0600-\u06FF]", clean) else "en"
+    tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl={quote(tl)}&q={quote(clean)}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
+        "Referer": "https://translate.google.com/",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            r = await client.get(tts_url, headers=headers)
+            if r.status_code >= 400 or not r.content:
+                raise HTTPException(502, f"TTS upstream HTTP {r.status_code}")
+            return Response(
+                content=r.content,
+                media_type="audio/mpeg",
+                headers={"Cache-Control": "public, max-age=3600"},
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, f"TTS failed: {str(exc)[:120]}") from exc
+
+
 app.include_router(genisi_auth_router)
 
 
