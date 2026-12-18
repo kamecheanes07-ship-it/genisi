@@ -1456,7 +1456,10 @@ async def qwen_model_upload(
         raise HTTPException(400, "الملف المرفق فارغ")
     if len(raw) > 25 * 1024 * 1024:
         raise HTTPException(413, "حجم المرفق يتجاوز الحد المسموح (25MB)")
-    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name or "upload.bin").name)[:96] or "upload.bin"
+    _ext = Path(name or "upload.bin").suffix.lower()
+    if not re.match(r"^\.[a-z0-9]{1,8}$", _ext):
+        _ext = ".jpg" if "jpeg" in (mime or "").lower() else (".png" if "png" in (mime or "").lower() else ".bin")
+    safe_name = f"media_{uuid.uuid4().hex[:10]}{_ext}"
     safe_mime = (mime or request.headers.get("content-type") or "application/octet-stream").split(";")[0].strip()[:120]
 
     try:
