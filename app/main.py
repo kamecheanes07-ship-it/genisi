@@ -1672,6 +1672,7 @@ async def _start_minicpm_call(
         "CRITICAL LANGUAGE & FORMATTING RULES:\n"
         "- Reply strictly in the user's language (Arabic, French, or English).\n"
         "- NEVER output Chinese characters (like 微软 or any CJK characters) unless the user explicitly asks in Chinese. Write names like Microsoft as مايكروسوفت or Microsoft.\n"
+        "- When writing Arabic, proofread every word carefully: never mix or fuse stray English/Latin letters inside Arabic words (e.g. always write بموجات, never bymوجات).\n"
         "- When listing items, use clean consecutive numbering (1., 2., 3.) with NO blank lines containing stray pipes (|).\n"
         "- Place any clickable links inline right next to the item text as [Title](URL), never wrapped in | ... |."
     )
@@ -1687,8 +1688,8 @@ async def _start_minicpm_call(
         files,          # 2: files
         False,          # 3: thinking_mode (False = fast instant reply)
         2048,           # 4: max_new_tokens
-        round(max(0.0, min(2.0, temp)), 3),
-        round(max(0.05, min(1.0, top_p)), 3),
+        round(max(0.0, min(0.5, temp)), 3),
+        round(max(0.05, min(0.85, top_p)), 3),
         top_k,
         16,             # 8: max_frames
         "Sampling",     # 9: generation_mode
@@ -1741,7 +1742,8 @@ def _extract_minicpm_text(parsed: Any) -> str:
     if isinstance(item, dict):
         txt = str(item.get("content") or "")
         # Clean common stray Chinese company names or pipe-wrapped links from MiniCPM-V output
-        txt = txt.replace("微软", "Microsoft")
+        txt = txt.replace("微软", "مايكروسوفت")
+        txt = re.sub(r"([\u0600-\u06FF])\s*bym\s*([\u0600-\u06FF])", r"\1 بم\2", txt, flags=re.I)
         txt = re.sub(r"^[ \t]*\|[ \t]*\n([ \t]*\[[^\]]+\]\([^)]+\))[ \t]*\n[ \t]*\|[ \t]*$", r"\1", txt, flags=re.M)
         return txt
     if isinstance(item, str):
