@@ -1682,6 +1682,12 @@ async def _start_minicpm_call(
         full_message = f"{vision_rules}\n\n[User message]\n{user_msg}"
 
     is_live_mode = "Genisi Live" in sys_prompt
+    if is_live_mode:
+        full_message += (
+            "\n\nMANDATORY ARABIC TASHKEEL (إلزامي): إذا كان الرد بالعربية، "
+            "يجب تشكيل كل كلمة عربية تشكيلاً كاملاً ودقيقاً (الفتحة، الضمة، الكسرة، السكون، الشدة، التنوين) "
+            "على الحروف بشكل صحيح تماماً، بدون أي أخطاء إملائية وبدون تكرار الحركات أو دمج حروف لاتينية أو صينية."
+        )
     eff_temp = min(temp, 0.2) if is_live_mode else min(temp, 0.45)
     eff_top_p = min(top_p, 0.75) if is_live_mode else min(top_p, 0.85)
     eff_top_k = min(top_k, 10) if is_live_mode else top_k
@@ -3242,16 +3248,45 @@ async def delete_scheduled_job(job_id: str, request: Request) -> dict[str, Any]:
 
 
 
+_MALE_TTS_VOICES = {
+    "ar": ("ar-SA-HamedNeural", "+15%"),
+    "en": ("en-US-GuyNeural", "+8%"),
+    "fr": ("fr-FR-HenriNeural", "+8%"),
+    "es": ("es-ES-AlvaroNeural", "+8%"),
+    "de": ("de-DE-ConradNeural", "+8%"),
+}
+
+
 @app.get("/api/tts")
 async def fast_tts(text: str = "", lang: str = "ar") -> Response:
-    """Fast zero-dependency streaming TTS MP3 endpoint for instant Live Voice playback (ar/en/fr)."""
-    clean = re.sub(r"\s+", " ", (text or "").strip())[:240]
+    """Fast natural MALE neural TTS MP3 endpoint for Genisi Live (edge-tts with Google TTS fallback)."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())[:320]
     if not clean:
         raise HTTPException(422, "text required")
     tl = lang.strip().lower()[:5]
-    if tl not in {"ar", "en", "fr", "es", "de"}:
+    if tl not in _MALE_TTS_VOICES:
         tl = "ar" if re.search(r"[\u0600-\u06FF]", clean) else "en"
-    tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl={quote(tl)}&q={quote(clean)}"
+
+    # 1) Prefer Microsoft Edge neural MALE voice (reads full Arabic tashkeel cleanly!)
+    try:
+        import edge_tts  # type: ignore
+        voice_name, rate = _MALE_TTS_VOICES[tl]
+        comm = edge_tts.Communicate(clean, voice_name, rate=rate)
+        audio_buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                audio_buf.extend(chunk["data"])
+        if audio_buf:
+            return Response(
+                content=bytes(audio_buf),
+                media_type="audio/mpeg",
+                headers={"Cache-Control": "public, max-age=3600", "X-TTS-Engine": "edge-male"},
+            )
+    except Exception as edge_exc:
+        print(f"[Genisi] edge-tts fallback ({tl}): {type(edge_exc).__name__}", flush=True)
+
+    # 2) Graceful fallback to Google Translate TTS MP3 if edge-tts is unavailable
+    tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl={quote(tl)}&q={quote(clean[:220])}"
     headers = {
         "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
         "Referer": "https://translate.google.com/",
@@ -3264,7 +3299,7 @@ async def fast_tts(text: str = "", lang: str = "ar") -> Response:
             return Response(
                 content=r.content,
                 media_type="audio/mpeg",
-                headers={"Cache-Control": "public, max-age=3600"},
+                headers={"Cache-Control": "public, max-age=3600", "X-TTS-Engine": "google-fallback"},
             )
     except HTTPException:
         raise
