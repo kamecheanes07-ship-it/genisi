@@ -1471,7 +1471,14 @@ async def qwen_model_upload(
                             "ok": True,
                             "path": remote_path,
                             "url": public_url,
-                            "file_data": {"path": remote_path, "meta": {"_type": "gradio.FileData"}},
+                            "file_data": {
+                                "path": remote_path,
+                                "url": public_url,
+                                "orig_name": safe_name,
+                                "mime_type": safe_mime,
+                                "size": len(raw),
+                                "meta": {"_type": "gradio.FileData"},
+                            },
                         }
                 except Exception:
                     continue
@@ -2959,6 +2966,66 @@ async def fast_tts(text: str = "", lang: str = "ar") -> Response:
         raise
     except Exception as exc:
         raise HTTPException(502, f"TTS failed: {str(exc)[:120]}") from exc
+
+
+
+@app.post("/api/files/extract-text")
+async def extract_file_text(
+    request: Request,
+    name: str = "file.txt",
+    mime: str = "application/octet-stream",
+) -> dict[str, Any]:
+    """Extract readable text from uploaded PDF/text/code/CSV/JSON files for Genisi 4 Atlas."""
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(400, "الملف فارغ")
+    if len(raw) > 15 * 1024 * 1024:
+        raise HTTPException(413, "حجم الملف يتجاوز الحد المسموح (15MB)")
+    fname = Path(name or "file.txt").name
+    is_pdf = fname.lower().endswith(".pdf") or "pdf" in (mime or "").lower()
+    text = ""
+    if is_pdf:
+        # 1) Try pypdf / fitz if available
+        try:
+            import io
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(raw))
+            parts = [(p.extract_text() or "") for p in reader.pages[:40]]
+            text = "\n\n".join(parts).strip()
+        except Exception:
+            text = ""
+        # 2) Pure-Python fallback: decompress FlateDecode streams and collect text literals
+        if not text:
+            try:
+                import zlib
+                chunks: list[str] = []
+                for sm in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, re.DOTALL):
+                    blob = sm.group(1)
+                    try:
+                        dec = zlib.decompress(blob)
+                    except Exception:
+                        dec = blob
+                    for tm in re.finditer(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)", dec):
+                        s = tm.group(1)
+                        s = s.replace(rb"\(", b"(").replace(rb"\)", b")").replace(rb"\\", b"\\")
+                        try:
+                            st = s.decode("utf-8")
+                        except Exception:
+                            st = s.decode("latin-1", errors="ignore")
+                        if len(st.strip()) >= 2:
+                            chunks.append(st)
+                text = " ".join(chunks)
+                text = re.sub(r"\s+", " ", text).strip()
+            except Exception:
+                text = ""
+    else:
+        for enc in ("utf-8", "utf-8-sig", "cp1256", "latin-1"):
+            try:
+                text = raw.decode(enc)
+                break
+            except Exception:
+                continue
+    return {"ok": True, "name": fname, "text": text[:28000], "chars": len(text)}
 
 
 app.include_router(genisi_auth_router)
