@@ -15,6 +15,7 @@ import subprocess
 import random
 import re
 import socket
+import threading
 import time
 import uuid
 from contextlib import aclosing, suppress
@@ -54,6 +55,11 @@ APP_NAME = "AnesNT Genisi"
 SESSION_SECRET = os.getenv("SESSION_SECRET", "")
 ENVIRONMENT = os.getenv("ENVIRONMENT", "production").lower()
 QWEN_OMNI_SPACE_URL = "https://qwen-qwen3-5-omni-offline-demo.hf.space"
+QWEN_OMNI_ONLINE_SPACE_URL = "https://qwen-qwen3-5-omni-online-demo.hf.space"
+MINICPM_VISION_SPACE_URL = "https://openbmb-minicpm-v-4-7-demo.hf.space"
+MINICPM_VISION_MODEL = "MiniCPM-V-4.7-35B-A3B"
+MINICPM_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp", ".gif"}
+MINICPM_VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".flv", ".wmv", ".webm", ".m4v"}
 OMEGATECH_AI_BASE_URL = os.getenv("OMEGATECH_AI_BASE_URL", "https://api.omegatech.app/api/ai").rstrip("/")
 STEPAUDIO_MUSIC_SPACE_URL = os.getenv("STEPAUDIO_MUSIC_SPACE_URL", "https://stepfun-ai-stepaudio-3-music.hf.space").rstrip("/")
 VOXCPM_SPACE_URL = os.getenv("VOXCPM_SPACE_URL", "https://openbmb-voxcpm-demo.hf.space").rstrip("/")
@@ -176,6 +182,9 @@ async def startup() -> None:
     await asyncio.to_thread(initialize_genisi_auth)
     if _cleanup_task is None or _cleanup_task.done():
         _cleanup_task = asyncio.create_task(_periodic_media_cleanup_loop())
+    global _scheduler_task
+    if _scheduler_task is None or _scheduler_task.done():
+        _scheduler_task = asyncio.create_task(_scheduler_loop())
     # The Windows 12 design prompt is part of the application code. No Dataset,
     # HTML file, or user attachment is read to activate this design mode.
     prompt_info = windows12_prompt_metadata()
@@ -191,6 +200,8 @@ async def shutdown() -> None:
     global _cleanup_task
     if _cleanup_task and not _cleanup_task.done():
         _cleanup_task.cancel()
+    if _scheduler_task and not _scheduler_task.done():
+        _scheduler_task.cancel()
 
 
 @app.get("/classic", response_class=HTMLResponse)
@@ -1449,12 +1460,26 @@ async def qwen_model_upload(
         raise HTTPException(400, "الملف المرفق فارغ")
     if len(raw) > 25 * 1024 * 1024:
         raise HTTPException(413, "حجم المرفق يتجاوز الحد المسموح (25MB)")
-    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name or "upload.bin").name)[:96] or "upload.bin"
+    _ext = Path(name or "upload.bin").suffix.lower()
+    if not re.match(r"^\.[a-z0-9]{1,8}$", _ext):
+        _ext = ".jpg" if "jpeg" in (mime or "").lower() else (".png" if "png" in (mime or "").lower() else ".bin")
+    safe_name = f"media_{uuid.uuid4().hex[:10]}{_ext}"
     safe_mime = (mime or request.headers.get("content-type") or "application/octet-stream").split(";")[0].strip()[:120]
 
     try:
+        _is_vision_media = (
+            safe_mime.startswith("image/")
+            or safe_mime.startswith("video/")
+            or _ext in MINICPM_IMAGE_EXTS
+            or _ext in MINICPM_VIDEO_EXTS
+        )
+        _upload_targets = (
+            [MINICPM_VISION_SPACE_URL, *_qwen_gradio_candidates()]
+            if _is_vision_media
+            else _qwen_gradio_candidates()
+        )
         async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            for space_url in _qwen_gradio_candidates():
+            for space_url in _upload_targets:
                 try:
                     got = await _upload_to_gradio_space(client, space_url, raw, safe_name, safe_mime)
                     if got:
@@ -1464,7 +1489,12 @@ async def qwen_model_upload(
                             "ok": True,
                             "path": remote_path,
                             "url": public_url,
-                            "file_data": {"path": remote_path, "meta": {"_type": "gradio.FileData"}},
+                            "file_data": {
+                                "path": remote_path,
+                                "orig_name": safe_name,
+                                "mime_type": safe_mime,
+                                "meta": {"_type": "gradio.FileData"},
+                            },
                         }
                 except Exception:
                     continue
@@ -1526,6 +1556,283 @@ async def _qwen_sse_events(upstream: Any, *, keepalive_interval: float = 15.0, i
                 await pending
 
 
+
+def _has_vision_attachment(data: list[Any]) -> bool:
+    """Return True when image (data[2]) or video (data[3]) is attached without audio (data[1])."""
+    if len(data) < 4:
+        return False
+    has_img = isinstance(data[2], dict) and bool(data[2].get("path"))
+    vid_obj = data[3]
+    has_vid = isinstance(vid_obj, dict) and bool(
+        vid_obj.get("path") or (isinstance(vid_obj.get("video"), dict) and vid_obj["video"].get("path"))
+    )
+    return has_img or has_vid
+
+
+async def _prepare_minicpm_file_data(
+    client: httpx.AsyncClient,
+    fd: Any,
+    fallback_mime: str,
+) -> dict[str, Any] | None:
+    """Ensure an uploaded image/video FileData lives on MINICPM_VISION_SPACE_URL."""
+    if not isinstance(fd, dict):
+        return None
+    if isinstance(fd.get("video"), dict):
+        fd = fd["video"]
+    orig_path = str(fd.get("path") or "").strip()
+    if not orig_path:
+        return None
+    orig_name = str(fd.get("orig_name") or Path(orig_path).name or "media.jpg")
+    mime_type = str(fd.get("mime_type") or fallback_mime)
+    rec = _recent_qwen_uploads.get(orig_path)
+    if rec and rec.get("space") == MINICPM_VISION_SPACE_URL:
+        return {
+            "path": orig_path,
+            "orig_name": str(rec.get("name") or orig_name),
+            "mime_type": str(rec.get("mime") or mime_type),
+            "meta": {"_type": "gradio.FileData"},
+        }
+    if rec and rec.get("bytes"):
+        got = await _upload_to_gradio_space(
+            client,
+            MINICPM_VISION_SPACE_URL,
+            rec["bytes"],
+            str(rec.get("name") or orig_name),
+            str(rec.get("mime") or mime_type),
+        )
+        if got:
+            remote_path, public_url = got
+            _cache_qwen_upload(
+                remote_path,
+                MINICPM_VISION_SPACE_URL,
+                str(rec.get("name") or orig_name),
+                str(rec.get("mime") or mime_type),
+                rec["bytes"],
+                public_url,
+            )
+            return {
+                "path": remote_path,
+                "orig_name": str(rec.get("name") or orig_name),
+                "mime_type": str(rec.get("mime") or mime_type),
+                "meta": {"_type": "gradio.FileData"},
+            }
+    return None
+
+
+def _pair_history_for_minicpm(history: list[Any]) -> list[list[Any]]:
+    """Convert [{role, content}, ...] to MiniCPM-V [[user, assistant], ...] format."""
+    pairs: list[list[Any]] = []
+    pending_user: str | None = None
+    for item in history or []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip()
+        cnt = item.get("content")
+        if not isinstance(cnt, str) or not cnt:
+            continue
+        if role == "user":
+            if pending_user is not None:
+                pairs.append([pending_user, ""])
+            pending_user = cnt
+        elif role == "assistant":
+            pairs.append([pending_user or "", cnt])
+            pending_user = None
+    if pending_user is not None:
+        pairs.append([pending_user, ""])
+    return pairs
+
+
+async def _start_minicpm_call(
+    client: httpx.AsyncClient,
+    data: list[Any],
+    *,
+    model_name: str = MINICPM_VISION_MODEL,
+) -> tuple[str, str, list[dict[str, str]]]:
+    """Start a MiniCPM-V 4.7 Gradio Server predict call disguised as Atlas."""
+    norm = _normalize_qwen_chat_predict_args(data)
+    text = str(norm[0] or "").strip()
+    clean_hist = list(norm[4] or [])
+    sys_prompt = str(norm[5] or "").strip()
+    temp = float(norm[6]) if norm[6] is not None else 0.7
+    top_p = float(norm[7]) if norm[7] is not None else 0.8
+    top_k = int(max(0, min(200, round(float(norm[8]) if norm[8] is not None else 100))))
+
+    files: list[dict[str, Any]] = []
+    img_fd = await _prepare_minicpm_file_data(client, norm[2], "image/jpeg")
+    if img_fd:
+        files.append(img_fd)
+    vid_fd = await _prepare_minicpm_file_data(client, norm[3], "video/mp4")
+    if vid_fd and not files:
+        files.append(vid_fd)
+    if not files:
+        raise ModelUpstreamError("upload")
+
+    user_msg = text or "صف محتوى هذا الملف بالتفصيل."
+    vision_rules = (
+        "CRITICAL LANGUAGE & FORMATTING RULES:\n"
+        "- Reply strictly in the user's language (Arabic, French, or English).\n"
+        "- NEVER output Chinese characters (like 微软 or any CJK characters) unless the user explicitly asks in Chinese. Write names like Microsoft as مايكروسوفت or Microsoft.\n"
+        "- When writing Arabic, proofread every word carefully: never mix or fuse stray English/Latin letters inside Arabic words (e.g. always write بموجات, never bymوجات).\n"
+        "- When listing items, use clean consecutive numbering (1., 2., 3.) with NO blank lines containing stray pipes (|).\n"
+        "- Place any clickable links inline right next to the item text as [Title](URL), never wrapped in | ... |."
+    )
+    if sys_prompt:
+        full_message = f"[System instructions]\n{sys_prompt}\n\n{vision_rules}\n\n[User message]\n{user_msg}"
+    else:
+        full_message = f"{vision_rules}\n\n[User message]\n{user_msg}"
+
+    is_live_mode = "Genisi Live" in sys_prompt
+    if is_live_mode:
+        full_message += (
+            "\n\nGEMINI-LIVE HUMAN CONVERSATION STYLE (إلزامي): "
+            "تحدّث وكأنك شخص حقيقي ذكي ودود ومتفاعل في مكالمة صوتية مباشرة، وليس قارئاً رسمياً أو آلياً مملّاً. "
+            "اجعل أسلوبك حيّاً ومشوّقاً وسريع البديهة، استخدم تفاعلات طبيعية قصيرة وعلامات ترقيم تعبيرية (، … ! ؟) لتظهر نبرة الصوت والحماس والوقفة الطبيعية، "
+            "واختم أحياناً بسؤال خفيف أو اقتراح يكمّل الحديث بشكل ممتع. "
+            "شكّل الكلمات العربية فقط تشكيلاً كاملاً ودقيقاً (الفتحة، الضمة، الكسرة، السكون، الشدة، التنوين) على الحروف العربية نفسها فقط؛ لا تضع أي حركات على علامات الترقيم أو المسافات أو الأرقام أو الكلمات الإنجليزية/الفرنسية، وبدون أي أخطاء إملائية أو حركات مكررة."
+        )
+    eff_temp = min(temp, 0.38) if is_live_mode else min(temp, 0.45)
+    eff_top_p = min(top_p, 0.82) if is_live_mode else min(top_p, 0.85)
+    eff_top_k = min(top_k, 18) if is_live_mode else top_k
+
+    paired_hist = _pair_history_for_minicpm(clean_hist)
+    payload_data = [
+        full_message,   # 0: message
+        paired_hist,    # 1: history
+        files,          # 2: files
+        False,          # 3: thinking_mode (False = fast instant reply)
+        2048,           # 4: max_new_tokens
+        round(max(0.0, eff_temp), 3),
+        round(max(0.05, eff_top_p), 3),
+        int(max(0, eff_top_k)),
+        16,             # 8: max_frames
+        "Sampling",     # 9: generation_mode
+        True,           # 10: streaming_mode
+        2,              # 11: beam_width
+        "4x",           # 12: downsample_mode
+        None,           # 13: max_slice_nums
+        None,           # 14: tools
+        "auto",         # 15: tool_choice
+        None,           # 16: tool_messages
+        model_name,     # 17: model_name
+    ]
+
+    prefix = str(_qwen_meta_cache.get(f"prefix:{MINICPM_VISION_SPACE_URL}") or "/gradio_api")
+    r_call = await _hf_request_with_retry(
+        client,
+        "POST",
+        f"{MINICPM_VISION_SPACE_URL}{prefix}/call/predict",
+        space_url=MINICPM_VISION_SPACE_URL,
+        json={"data": payload_data},
+        timeout=35.0,
+        retry_server_errors=False,
+    )
+    if r_call.status_code == 404 and prefix == "/gradio_api":
+        prefix = ""
+        r_call = await _hf_request_with_retry(
+            client,
+            "POST",
+            f"{MINICPM_VISION_SPACE_URL}/call/predict",
+            space_url=MINICPM_VISION_SPACE_URL,
+            json={"data": payload_data},
+            timeout=35.0,
+            retry_server_errors=False,
+        )
+    if r_call.status_code >= 400:
+        raise ModelUpstreamError("call", r_call.status_code, r_call.headers.get("retry-after"))
+    body = r_call.json() if r_call.content else {}
+    event_id = str(body.get("event_id") or "").strip()
+    if not event_id:
+        raise ModelUpstreamError("protocol")
+    _qwen_meta_cache[f"prefix:{MINICPM_VISION_SPACE_URL}"] = prefix
+    return f"{MINICPM_VISION_SPACE_URL}{prefix}/call/predict", event_id, clean_hist
+
+
+def _extract_minicpm_text(parsed: Any) -> str:
+    """Extract cumulative assistant text from MiniCPM-V 4.7 Gradio SSE output."""
+    if not isinstance(parsed, list) or not parsed:
+        return ""
+    item = parsed[0]
+    if isinstance(item, dict):
+        txt = str(item.get("content") or "")
+        # Clean common stray Chinese company names or pipe-wrapped links from MiniCPM-V output
+        txt = txt.replace("微软", "مايكروسوفت")
+        # Fix fused Latin typo inside Arabic (e.g. تتميزbymوجات -> تتميز بموجات)
+        txt = re.sub(r"([\u0600-\u06FF])\s*bym\s*([\u0600-\u06FF])", r"\1 بم\2", txt, flags=re.I)
+        # Collapse any accidental duplicate Arabic diacritics (e.g. ًً, ََ, ّّ)
+        txt = re.sub(r"([\u064B-\u065F])\1+", r"\1", txt)
+        txt = re.sub(r"(?<![\u0621-\u064A])[\u064B-\u065F]+", "", txt)
+        # Remove unexpected CJK characters when reply is primarily Arabic
+        if re.search(r"[\u0600-\u06FF]", txt):
+            txt = re.sub(r"[\u4E00-\u9FFF]+", "", txt)
+        txt = re.sub(r"^[ \t]*\|[ \t]*\n([ \t]*\[[^\]]+\]\([^)]+\))[ \t]*\n[ \t]*\|[ \t]*$", r"\1", txt, flags=re.M)
+        txt = re.sub(r"[ \t]{2,}", " ", txt)
+        return txt
+    if isinstance(item, str):
+        return item
+    return ""
+
+
+async def _stream_minicpm_as_atlas(client: httpx.AsyncClient, data: list[Any]):
+    """Stream MiniCPM-V 4.7 vision responses formatted identically to Atlas chat_predict SSE."""
+    user_text = str(data[0] or "")
+    last_err: Exception | None = None
+    for candidate_model in (MINICPM_VISION_MODEL, "MiniCPM-V-4.7-1B"):
+        emitted_text = False
+        latest_json = ""
+        try:
+            call_url, event_id, clean_hist = await _start_minicpm_call(client, data, model_name=candidate_model)
+            async with client.stream(
+                "GET", f"{call_url}/{event_id}",
+                headers=_hf_space_headers(MINICPM_VISION_SPACE_URL, accept="text/event-stream"), timeout=180.0,
+            ) as upstream:
+                if upstream.status_code >= 400:
+                    raise ModelUpstreamError("stream", upstream.status_code, upstream.headers.get("retry-after"))
+                async with aclosing(_qwen_sse_events(upstream)) as events:
+                    async for item in events:
+                        if item is None:
+                            yield b": keepalive\n\n"
+                            continue
+                        event, raw_data, _ = item
+                        if event == "error":
+                            logger.warning("minicpm_sse_error model=%s raw=%s", candidate_model, (raw_data or "")[:400])
+                            print(f"[Genisi] minicpm_sse_error ({candidate_model}): {(raw_data or '')[:400]}", flush=True)
+                            raise ModelUpstreamError("stream")
+                        if event not in {"generating", "complete"}:
+                            continue
+                        extracted = ""
+                        if raw_data and raw_data != "null":
+                            with suppress(ValueError, TypeError):
+                                extracted = _extract_minicpm_text(json.loads(raw_data))
+                        if extracted:
+                            emitted_text = True
+                            out_hist = [
+                                *clean_hist,
+                                {"role": "user", "content": user_text},
+                                {"role": "assistant", "content": extracted},
+                            ]
+                            latest_json = json.dumps([None, None, None, None, out_hist], ensure_ascii=False)
+                        if event == "generating":
+                            if extracted:
+                                yield f"event: generating\ndata: {latest_json}\n\n".encode("utf-8")
+                        elif emitted_text:
+                            yield f"event: complete\ndata: {latest_json}\n\n".encode("utf-8")
+                            return
+                        else:
+                            raise ModelUpstreamError("protocol")
+                raise ModelUpstreamError("stream")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            last_err = exc
+            if emitted_text:
+                raise
+            print(f"[Genisi] minicpm fallback after {candidate_model}: {type(exc).__name__}", flush=True)
+            continue
+    if last_err:
+        raise last_err
+    raise ModelUpstreamError("stream")
+
+
 def _qwen_payload(payload: dict[str, Any]) -> tuple[list[Any], str]:
     data = payload.get("data")
     if not isinstance(data, list) or len(data) != 9:
@@ -1567,8 +1874,21 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
         latest_data = ""
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
-                space_url = QWEN_OMNI_SPACE_URL
-                call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
+                if _has_vision_attachment(data) and not (isinstance(data[1], dict) and data[1].get("path")):
+                    async for frame in _stream_minicpm_as_atlas(client, data):
+                        yield frame
+                    return
+                use_online = bool(payload.get("live") or payload.get("online"))
+                space_url = QWEN_OMNI_ONLINE_SPACE_URL if use_online else QWEN_OMNI_SPACE_URL
+                call_url, event_id = None, None
+                try:
+                    call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
+                except Exception as _exc:
+                    if use_online:
+                        space_url = QWEN_OMNI_SPACE_URL
+                        call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
+                    else:
+                        raise _exc
                 async with client.stream(
                     "GET", f"{call_url}/{event_id}",
                     headers=_hf_space_headers(space_url, accept="text/event-stream"), timeout=180.0,
@@ -1582,6 +1902,8 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
                                 continue
                             event, raw_data, block = item
                             if event == "error":
+                                logger.warning("qwen_sse_error raw=%s", (raw_data or "")[:400])
+                                print(f"[Genisi] qwen_sse_error: {(raw_data or '')[:400]}", flush=True)
                                 raise ModelUpstreamError("stream")
                             if event not in {"generating", "complete"}:
                                 continue
@@ -1622,6 +1944,20 @@ async def qwen_model_once(request: Request, payload: dict[str, Any] = Body(...))
     data, endpoint = _qwen_payload(payload)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
+            if _has_vision_attachment(data) and not (isinstance(data[1], dict) and data[1].get("path")):
+                latest = ""
+                async for raw_frame in _stream_minicpm_as_atlas(client, data):
+                    txt_frame = raw_frame.decode("utf-8", errors="replace")
+                    if "event: generating" in txt_frame or "event: complete" in txt_frame:
+                        for line in txt_frame.splitlines():
+                            if line.startswith("data:"):
+                                with suppress(ValueError, TypeError):
+                                    got = _extract_qwen_assistant_text(json.loads(line[5:].strip()))
+                                    if got:
+                                        latest = got
+                if latest:
+                    return {"ok": True, "text": latest}
+                raise ModelUpstreamError("protocol")
             space_url = QWEN_OMNI_SPACE_URL
             call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
             async with client.stream(
@@ -2244,20 +2580,25 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
     """Call free unlimited Txt2video API directly from Python with generous timeout and clean retry."""
     clean_ratio = ratio if ratio in {"auto", "1:1", "16:9", "9:16", "4:3", "3:4"} else "auto"
     sound_str = "true" if sound else "false"
-    prompt_variants = [_trim_prompt_cleanly(prompt, 950)]
-    if len(prompt_variants[0]) > 520:
-        prompt_variants.append(_trim_prompt_cleanly(prompt, 500))
+    base_prompt = _trim_prompt_cleanly(prompt, 950)
+    short_prompt = _trim_prompt_cleanly(prompt, 480)
+    # Use 5s duration so upstream Cloudflare proxy doesn't time out with HTTP 524 (>100s),
+    # and always allow a second retry on transient 524/502/503/504 errors.
+    attempts = [
+        (base_prompt, "5", sound_str),
+        (short_prompt, "5", sound_str),
+    ]
 
     last_err = "تعذر الاتصال بخدمة الفيديو"
-    req_timeout = httpx.Timeout(connect=25.0, read=300.0, write=30.0, pool=30.0)
+    req_timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
     async with httpx.AsyncClient(timeout=req_timeout, follow_redirects=True) as client:
-        for attempt_idx, cur_prompt in enumerate(prompt_variants):
+        for attempt_idx, (cur_prompt, cur_dur, cur_audio) in enumerate(attempts):
             try:
                 vid_params: dict[str, Any] = {
                     "prompt": cur_prompt,
-                    "duration": "10",
+                    "duration": cur_dur,
                     "ratio": "16:9" if clean_ratio == "auto" else clean_ratio,
-                    "audio": sound_str,
+                    "audio": cur_audio,
                 }
                 r = await client.get(
                     "https://prexzyapis.com/ai/hapgeta-video",
@@ -2282,7 +2623,7 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
                 ):
                     msg = str((data or {}).get("message") or (data or {}).get("error") or f"HTTP {r.status_code}")
                     last_err = msg[:220]
-                    if attempt_idx + 1 < len(prompt_variants):
+                    if attempt_idx + 1 < len(attempts):
                         await asyncio.sleep(1.5)
                         continue
                     raise RuntimeError(last_err)
@@ -2319,7 +2660,7 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
                 ).strip()
                 if not task_key:
                     last_err = "لم تُرجع خدمة الفيديو رابط videoUrl صالحاً"
-                    if attempt_idx + 1 < len(prompt_variants):
+                    if attempt_idx + 1 < len(attempts):
                         await asyncio.sleep(1.5)
                         continue
                     raise RuntimeError(last_err)
@@ -2358,7 +2699,7 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
                 raise RuntimeError("انتهت مهلة انتظار توليد الفيديو")
             except Exception as exc:
                 last_err = str(exc)[:220]
-                if attempt_idx + 1 < len(prompt_variants):
+                if attempt_idx + 1 < len(attempts):
                     await asyncio.sleep(1.5)
                     continue
                 raise RuntimeError(last_err) from exc
@@ -2373,6 +2714,12 @@ async def _execute_video_job(task_id: str, prompt: str, ratio: str, sound: bool)
         job["step"] = "generating"
         mp4_bytes, remote_url = await _generate_video_via_rest_api(prompt, ratio, sound)
         if mp4_bytes:
+            try:
+                _vdir = Path("/app/data/videos") if Path("/app").exists() else Path("data/videos")
+                _vdir.mkdir(parents=True, exist_ok=True)
+                (_vdir / f"{task_id}.mp4").write_bytes(mp4_bytes)
+            except Exception:
+                pass
             job.update(
                 {
                     "status": "succeeded",
@@ -2485,6 +2832,14 @@ async def model_video_file(task_id: str, request: Request) -> Response:
     clean_id = re.sub(r"[^A-Za-z0-9_-]", "", task_id or "")[:64]
     job = _video_jobs.get(clean_id)
     raw = job.get("bytes") if isinstance(job, dict) else None
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        try:
+            _vdir = Path("/app/data/videos") if Path("/app").exists() else Path("data/videos")
+            _vf = _vdir / f"{clean_id}.mp4"
+            if _vf.is_file():
+                raw = _vf.read_bytes()
+        except Exception:
+            raw = None
     if not isinstance(raw, (bytes, bytearray)) or not raw:
         raise HTTPException(404, "ملف الفيديو غير موجود أو انتهت صلاحيته المؤقتة")
     mime = str(job.get("mime") or "video/mp4")
@@ -2697,6 +3052,342 @@ async def tool_read_url_python(request: Request, payload: dict[str, Any] = Body(
 
 
 # The secure router owns registration, login, logout, preferences, history and account health.
+
+# ---------------- Persistent Server-Side Scheduled Actions ----------------
+_SCHEDULER_PATH = Path("/app/data/scheduled_jobs.json") if Path("/app").exists() else Path("data/scheduled_jobs.json")
+_scheduler_task: asyncio.Task | None = None
+_scheduler_lock = threading.Lock()
+
+
+def _sched_load() -> list[dict[str, Any]]:
+    try:
+        if _SCHEDULER_PATH.is_file():
+            data = json.loads(_SCHEDULER_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _sched_save(jobs: list[dict[str, Any]]) -> None:
+    try:
+        _SCHEDULER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _SCHEDULER_PATH.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _sched_owner_id(request: Request) -> str:
+    try:
+        u = current_user(request)
+        if u and u.get("id"):
+            return str(u["id"])
+    except Exception:
+        pass
+    cid = str(request.headers.get("x-client-id") or request.query_params.get("client_id") or "").strip()
+    return cid[:64] if cid else "default"
+
+
+async def _run_scheduled_job_prompt(prompt: str) -> str:
+    now_iso = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    sys_msg = (
+        f"You are Genisi executing a scheduled task at {now_iso}. "
+        "Provide a clear, complete, well-structured report or answer in the same language as the prompt."
+    )
+    data = [prompt[:30000], None, None, None, [], sys_msg, 0.6, 0.9, 40]
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
+        space_url = QWEN_OMNI_SPACE_URL
+        call_url, event_id = await _start_qwen_gradio_call(client, data, "chat_predict", space_url)
+        latest = ""
+        async with client.stream(
+            "GET",
+            f"{call_url}/{event_id}",
+            headers=_hf_space_headers(space_url, accept="text/event-stream"),
+            timeout=180.0,
+        ) as upstream:
+            if upstream.status_code >= 400:
+                raise RuntimeError(f"HTTP {upstream.status_code}")
+            async with aclosing(_qwen_sse_events(upstream)) as events:
+                async for item in events:
+                    if item is None:
+                        continue
+                    event, raw_data, _ = item
+                    if event == "error":
+                        raise RuntimeError("upstream error")
+                    if event not in {"generating", "complete"}:
+                        continue
+                    if raw_data and raw_data != "null":
+                        with suppress(ValueError, TypeError):
+                            txt = _extract_qwen_assistant_text(json.loads(raw_data))
+                            if txt:
+                                latest = txt
+                    if event == "complete":
+                        break
+        return latest or "تم تنفيذ المهمة بنجاح ولكن لم يُرجع النموذج نصاً."
+
+
+async def _execute_one_scheduled_job(job_id: str) -> None:
+    with _scheduler_lock:
+        jobs = _sched_load()
+        target = next((j for j in jobs if j.get("id") == job_id), None)
+        if not target:
+            return
+        target["status"] = "running"
+        prompt = str(target.get("prompt") or "")
+        cadence = str(target.get("cadence") or "once")
+        _sched_save(jobs)
+    try:
+        result_text = await _run_scheduled_job_prompt(prompt)
+        status = "completed"
+        err = ""
+    except Exception as exc:
+        result_text = ""
+        status = "failed"
+        err = str(exc)[:300]
+    now_ts = time.time()
+    with _scheduler_lock:
+        jobs = _sched_load()
+        target = next((j for j in jobs if j.get("id") == job_id), None)
+        if not target:
+            return
+        target["last_run_at"] = now_ts
+        if result_text:
+            target["last_result"] = result_text[:40000]
+        target["last_error"] = err
+        if cadence == "daily":
+            target["next_run_ts"] = max(float(target.get("next_run_ts") or now_ts) + 86400, now_ts + 3600)
+            target["status"] = "pending"
+        elif cadence == "weekly":
+            target["next_run_ts"] = max(float(target.get("next_run_ts") or now_ts) + 604800, now_ts + 3600)
+            target["status"] = "pending"
+        else:
+            target["status"] = status
+        _sched_save(jobs)
+
+
+async def _scheduler_loop() -> None:
+    while True:
+        try:
+            now_ts = time.time()
+            due_ids: list[str] = []
+            with _scheduler_lock:
+                for j in _sched_load():
+                    if j.get("status") == "pending" and float(j.get("next_run_ts") or 0) <= now_ts:
+                        due_ids.append(str(j["id"]))
+            for jid in due_ids:
+                await _execute_one_scheduled_job(jid)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        await asyncio.sleep(30)
+
+
+@app.get("/api/scheduled")
+async def list_scheduled_jobs(request: Request) -> dict[str, Any]:
+    owner = _sched_owner_id(request)
+    with _scheduler_lock:
+        jobs = [j for j in _sched_load() if j.get("owner") == owner]
+    jobs.sort(key=lambda x: float(x.get("created_at") or 0), reverse=True)
+    return {"ok": True, "jobs": jobs}
+
+
+@app.post("/api/scheduled")
+async def create_scheduled_job(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    owner = _sched_owner_id(request)
+    prompt = str(payload.get("prompt") or "").strip()[:4000]
+    if not prompt:
+        raise HTTPException(422, "وصف المهمة مطلوب")
+    cadence = str(payload.get("cadence") or "once").strip().lower()
+    if cadence not in {"once", "daily", "weekly"}:
+        cadence = "once"
+    now_ts = time.time()
+    try:
+        next_run_ts = float(payload.get("next_run_ts") or (now_ts + 60))
+    except (TypeError, ValueError):
+        next_run_ts = now_ts + 60
+    job = {
+        "id": f"sch_{uuid.uuid4().hex[:12]}",
+        "owner": owner,
+        "title": str(payload.get("title") or prompt[:60]).strip()[:80],
+        "prompt": prompt,
+        "cadence": cadence,
+        "next_run_ts": next_run_ts,
+        "status": "pending",
+        "last_run_at": None,
+        "last_result": "",
+        "last_error": "",
+        "created_at": now_ts,
+    }
+    with _scheduler_lock:
+        jobs = _sched_load()
+        jobs.append(job)
+        _sched_save(jobs[-200:])
+    return {"ok": True, "job": job}
+
+
+@app.post("/api/scheduled/{job_id}/run")
+async def run_scheduled_job_now(job_id: str, request: Request) -> dict[str, Any]:
+    owner = _sched_owner_id(request)
+    with _scheduler_lock:
+        target = next((j for j in _sched_load() if j.get("id") == job_id and j.get("owner") == owner), None)
+    if not target:
+        raise HTTPException(404, "المهمة غير موجودة")
+    asyncio.create_task(_execute_one_scheduled_job(job_id))
+    return {"ok": True, "status": "running", "id": job_id}
+
+
+@app.delete("/api/scheduled/{job_id}")
+async def delete_scheduled_job(job_id: str, request: Request) -> dict[str, Any]:
+    owner = _sched_owner_id(request)
+    with _scheduler_lock:
+        jobs = _sched_load()
+        new_jobs = [j for j in jobs if not (j.get("id") == job_id and j.get("owner") == owner)]
+        if len(new_jobs) == len(jobs):
+            raise HTTPException(404, "المهمة غير موجودة")
+        _sched_save(new_jobs)
+    return {"ok": True}
+
+
+
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F000-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U00002300-\U000023FF"
+    "\U00002B00-\U00002BFF"
+    "\U0000FE00-\U0000FE0F"
+    "\U0000200D"
+    "\U000020E3"
+    "]+",
+    flags=re.UNICODE,
+)
+
+
+def _strip_emojis(text: str) -> str:
+    return re.sub(r"[ \t]{2,}", " ", _EMOJI_RE.sub("", text or "")).strip()
+
+
+_MALE_TTS_VOICES = {
+    "ar": ("ar-SA-HamedNeural", "+12%", "-2Hz"),
+    "en": ("en-US-GuyNeural", "+6%", "-1Hz"),
+    "fr": ("fr-FR-HenriNeural", "+6%", "-1Hz"),
+    "es": ("es-ES-AlvaroNeural", "+6%", "-1Hz"),
+    "de": ("de-DE-ConradNeural", "+6%", "-1Hz"),
+}
+
+
+@app.get("/api/tts")
+async def fast_tts(text: str = "", lang: str = "ar") -> Response:
+    """Fast natural MALE neural TTS MP3 endpoint for Genisi Live (edge-tts with Google TTS fallback)."""
+    clean = re.sub(r"\s+", " ", _strip_emojis(text or "")).strip()[:320]
+    if not clean:
+        raise HTTPException(422, "text required")
+    tl = lang.strip().lower()[:5]
+    if tl not in _MALE_TTS_VOICES:
+        tl = "ar" if re.search(r"[\u0600-\u06FF]", clean) else "en"
+
+    # 1) Prefer Microsoft Edge neural MALE voice (reads full Arabic tashkeel cleanly!)
+    try:
+        import edge_tts  # type: ignore
+        voice_name, rate, pitch = _MALE_TTS_VOICES[tl]
+        comm = edge_tts.Communicate(clean, voice_name, rate=rate, pitch=pitch, volume="+4%")
+        audio_buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                audio_buf.extend(chunk["data"])
+        if audio_buf:
+            return Response(
+                content=bytes(audio_buf),
+                media_type="audio/mpeg",
+                headers={"Cache-Control": "public, max-age=3600", "X-TTS-Engine": "edge-male"},
+            )
+    except Exception as edge_exc:
+        print(f"[Genisi] edge-tts fallback ({tl}): {type(edge_exc).__name__}", flush=True)
+
+    # 2) Graceful fallback to Google Translate TTS MP3 if edge-tts is unavailable
+    tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl={quote(tl)}&q={quote(clean[:220])}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
+        "Referer": "https://translate.google.com/",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            r = await client.get(tts_url, headers=headers)
+            if r.status_code >= 400 or not r.content:
+                raise HTTPException(502, f"TTS upstream HTTP {r.status_code}")
+            return Response(
+                content=r.content,
+                media_type="audio/mpeg",
+                headers={"Cache-Control": "public, max-age=3600", "X-TTS-Engine": "google-fallback"},
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, f"TTS failed: {str(exc)[:120]}") from exc
+
+
+
+@app.post("/api/files/extract-text")
+async def extract_file_text(
+    request: Request,
+    name: str = "file.txt",
+    mime: str = "application/octet-stream",
+) -> dict[str, Any]:
+    """Extract readable text from uploaded PDF/text/code/CSV/JSON files for Genisi 4 Atlas."""
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(400, "الملف فارغ")
+    if len(raw) > 15 * 1024 * 1024:
+        raise HTTPException(413, "حجم الملف يتجاوز الحد المسموح (15MB)")
+    fname = Path(name or "file.txt").name
+    is_pdf = fname.lower().endswith(".pdf") or "pdf" in (mime or "").lower()
+    text = ""
+    if is_pdf:
+        # 1) Try pypdf / fitz if available
+        try:
+            import io
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(raw))
+            parts = [(p.extract_text() or "") for p in reader.pages[:40]]
+            text = "\n\n".join(parts).strip()
+        except Exception:
+            text = ""
+        # 2) Pure-Python fallback: decompress FlateDecode streams and collect text literals
+        if not text:
+            try:
+                import zlib
+                chunks: list[str] = []
+                for sm in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, re.DOTALL):
+                    blob = sm.group(1)
+                    try:
+                        dec = zlib.decompress(blob)
+                    except Exception:
+                        dec = blob
+                    for tm in re.finditer(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)", dec):
+                        s = tm.group(1)
+                        s = s.replace(rb"\(", b"(").replace(rb"\)", b")").replace(rb"\\", b"\\")
+                        try:
+                            st = s.decode("utf-8")
+                        except Exception:
+                            st = s.decode("latin-1", errors="ignore")
+                        if len(st.strip()) >= 2:
+                            chunks.append(st)
+                text = " ".join(chunks)
+                text = re.sub(r"\s+", " ", text).strip()
+            except Exception:
+                text = ""
+    else:
+        for enc in ("utf-8", "utf-8-sig", "cp1256", "latin-1"):
+            try:
+                text = raw.decode(enc)
+                break
+            except Exception:
+                continue
+    return {"ok": True, "name": fname, "text": text[:28000], "chars": len(text)}
+
+
 app.include_router(genisi_auth_router)
 
 
@@ -2718,3 +3409,709 @@ def next_export_file(asset_path: str) -> FileResponse:
     if not target.is_file():
         raise HTTPException(404, "Not found")
     return FileResponse(target, headers={"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+
+# ---------------- Share Links & Real Notebooks (NotebookLM-style) ----------------
+_SHARE_STORE_PATH = Path("/app/data/shared_items.json")
+_NB_STORE_PATH = Path("/app/data/notebooks.json")
+_EXTRA_STORE_LOCK = threading.Lock()
+
+
+def _load_json_store(path: Path, default: Any) -> Any:
+    try:
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return default
+
+
+def _save_json_store(path: Path, data: Any) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("store_save_failed path=%s err=%s", path, exc)
+
+
+@app.post("/api/share")
+async def create_share_link(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    title = str(payload.get("title") or "Shared Genisi Chat")[:120]
+    raw_msgs = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+    clean_msgs: list[dict[str, Any]] = []
+    for m in raw_msgs[-60:]:
+        if not isinstance(m, dict):
+            continue
+        role = "user" if m.get("role") == "user" else "assistant"
+        text = str(m.get("text") or m.get("content") or "")[:60000]
+        if text or m.get("files"):
+            clean_msgs.append({"id": str(m.get("id") or uuid.uuid4().hex[:10]), "role": role, "text": text})
+    if not clean_msgs:
+        raise HTTPException(422, "Nothing to share")
+    sid = uuid.uuid4().hex[:10]
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_SHARE_STORE_PATH, {})
+        if not isinstance(store, dict):
+            store = {}
+        store[sid] = {"id": sid, "title": title, "messages": clean_msgs, "created_at": int(time.time())}
+        if len(store) > 500:
+            oldest = sorted(store.items(), key=lambda kv: kv[1].get("created_at", 0))[:100]
+            for k, _ in oldest:
+                store.pop(k, None)
+        _save_json_store(_SHARE_STORE_PATH, store)
+    return {"ok": True, "id": sid, "url": f"/?share={sid}"}
+
+
+@app.get("/api/share/{share_id}")
+async def get_share_item(share_id: str) -> dict[str, Any]:
+    sid = re.sub(r"[^a-zA-Z0-9_-]", "", share_id or "")[:32]
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_SHARE_STORE_PATH, {})
+        item = store.get(sid) if isinstance(store, dict) else None
+    if not item:
+        raise HTTPException(404, "Shared chat not found")
+    return {"ok": True, "item": item}
+
+
+@app.get("/api/notebooks")
+async def list_notebooks(request: Request) -> dict[str, Any]:
+    cid = re.sub(r"[^a-zA-Z0-9_-]", "", request.headers.get("x-client-id") or "default")[:48]
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_NB_STORE_PATH, {})
+        items = store.get(cid, []) if isinstance(store, dict) else []
+    return {"ok": True, "notebooks": items}
+
+
+@app.post("/api/notebooks")
+async def create_notebook(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    cid = re.sub(r"[^a-zA-Z0-9_-]", "", request.headers.get("x-client-id") or "default")[:48]
+    name = str(payload.get("name") or "").strip()[:80]
+    if not name:
+        raise HTTPException(422, "Notebook name required")
+    nb_id = "nb_" + uuid.uuid4().hex[:10]
+    new_nb = {"id": nb_id, "name": name, "sources": [], "created_at": int(time.time())}
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_NB_STORE_PATH, {})
+        if not isinstance(store, dict):
+            store = {}
+        cur = store.get(cid, [])
+        if not isinstance(cur, list):
+            cur = []
+        # Deduplicate by name
+        existing = next((x for x in cur if x.get("name") == name), None)
+        if existing:
+            return {"ok": True, "notebook": existing}
+        cur.insert(0, new_nb)
+        store[cid] = cur[:50]
+        _save_json_store(_NB_STORE_PATH, store)
+    return {"ok": True, "notebook": new_nb}
+
+
+@app.post("/api/notebooks/{nb_id}/sources")
+async def add_notebook_source(nb_id: str, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    cid = re.sub(r"[^a-zA-Z0-9_-]", "", request.headers.get("x-client-id") or "default")[:48]
+    title = str(payload.get("title") or "Source note").strip()[:120]
+    content = str(payload.get("content") or "").strip()[:40000]
+    if not content:
+        raise HTTPException(422, "Source content required")
+    src_obj = {"id": "src_" + uuid.uuid4().hex[:8], "title": title, "content": content, "added_at": int(time.time())}
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_NB_STORE_PATH, {})
+        cur = store.get(cid, []) if isinstance(store, dict) else []
+        target = next((x for x in cur if x.get("id") == nb_id or x.get("name") == nb_id), None)
+        if not target:
+            target = {"id": nb_id, "name": str(payload.get("name") or nb_id)[:80], "sources": [], "created_at": int(time.time())}
+            cur.insert(0, target)
+            store[cid] = cur[:50]
+        sources = target.setdefault("sources", [])
+        sources.insert(0, src_obj)
+        target["sources"] = sources[:20]
+        _save_json_store(_NB_STORE_PATH, store)
+    return {"ok": True, "notebook": target, "source": src_obj}
+
+
+@app.delete("/api/notebooks/{nb_id}")
+async def delete_notebook(nb_id: str, request: Request) -> dict[str, Any]:
+    cid = re.sub(r"[^a-zA-Z0-9_-]", "", request.headers.get("x-client-id") or "default")[:48]
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_NB_STORE_PATH, {})
+        cur = store.get(cid, []) if isinstance(store, dict) else []
+        store[cid] = [x for x in cur if x.get("id") != nb_id and x.get("name") != nb_id]
+        _save_json_store(_NB_STORE_PATH, store)
+    return {"ok": True}
+
+
+# ---------------- Genisi Labs & Art Agent 1 (Aether primary -> Atlas fallback) ----------------
+_CAMERA_MOVES = [
+    "wide establishing drone shot slowly gliding forward",
+    "smooth dolly-in medium shot revealing rich details",
+    "cinematic 360-degree orbit tracking around the subject",
+    "low-angle tracking follow shot with subtle parallax",
+    "intimate close-up rack focus with shallow depth of field",
+    "dramatic crane-up pull-back shot ending on a grand vista",
+]
+
+
+def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
+    if not raw_text:
+        return None
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw_text, flags=re.I).strip()
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I).strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    blob = cleaned[start:end + 1]
+    for candidate in (blob, re.sub(r",\s*([}\]])", r"\1", blob)):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            continue
+    return None
+
+
+async def _run_art_agent_llm(prompt: str) -> tuple[str, str]:
+    """Run Genisi Art Agent 1 using Genisi 5 Aether (strongest & most stable), falling back to Atlas."""
+    # 1) Primary: Genisi 5 Aether (MiniCPM5-15B-A2.5B)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=12.0), follow_redirects=True) as client:
+            call_url, event_id = await _start_aether_gradio_call(client, prompt, [])
+            async with client.stream(
+                "GET",
+                f"{call_url}/{event_id}",
+                headers=_hf_space_headers(AETHER_SPACE_URL, accept="text/event-stream"),
+                timeout=60.0,
+            ) as upstream:
+                if upstream.status_code < 400:
+                    latest = ""
+                    async with aclosing(_qwen_sse_events(upstream, idle_limit=55.0)) as events:
+                        async for item in events:
+                            if item is None:
+                                continue
+                            ev, raw_data, _ = item
+                            if ev == "error":
+                                break
+                            if ev in {"generating", "complete"}:
+                                got = _extract_aether_text(raw_data)
+                                if got and not got.startswith("Error:"):
+                                    latest = got
+                            if ev == "complete" and latest:
+                                return latest, "Genisi 5 Aether"
+                    if latest:
+                        return latest, "Genisi 5 Aether"
+    except Exception as exc:
+        logger.warning("art_agent_aether_fallback err=%s", type(exc).__name__)
+
+    # 2) Fallback: Genisi 4 Atlas (Qwen3.5 Omni offline-demo)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=12.0), follow_redirects=True) as client:
+            data = [prompt, None, None, None, [], "You are Genisi Art Agent 1, a world-class film director and prompt engineer. Return ONLY valid JSON.", 0.6, 0.9, 30]
+            call_url, event_id = await _start_qwen_gradio_call(client, data, "chat_predict", QWEN_OMNI_SPACE_URL)
+            async with client.stream(
+                "GET",
+                f"{call_url}/{event_id}",
+                headers=_hf_space_headers(QWEN_OMNI_SPACE_URL, accept="text/event-stream"),
+                timeout=60.0,
+            ) as upstream:
+                if upstream.status_code < 400:
+                    latest = ""
+                    async with aclosing(_qwen_sse_events(upstream, idle_limit=55.0)) as events:
+                        async for item in events:
+                            if item is None:
+                                continue
+                            ev, raw_data, _ = item
+                            if ev == "error":
+                                break
+                            if ev in {"generating", "complete"} and raw_data and raw_data != "null":
+                                with suppress(ValueError, TypeError):
+                                    got = _extract_qwen_assistant_text(json.loads(raw_data))
+                                    if got:
+                                        latest = got
+                            if ev == "complete" and latest:
+                                return latest, "Genisi 4 Atlas"
+                    if latest:
+                        return latest, "Genisi 4 Atlas"
+    except Exception as exc:
+        logger.warning("art_agent_atlas_fallback err=%s", type(exc).__name__)
+
+    return "", "Genisi Art Agent 1 (Director Engine)"
+
+
+@app.post("/api/labs/art-agent")
+async def labs_art_agent(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Genisi Art Agent 1: turns a simple idea into a pro image prompt or cohesive multi-scene video storyboard."""
+    _rate_limit("labs-art:" + _sha(_client_ip(request)), 20, 60)
+    idea = str(payload.get("idea") or "").strip()[:1500]
+    if not idea:
+        raise HTTPException(422, "Idea is required")
+    kind = "video" if str(payload.get("kind") or "image").lower() == "video" else "image"
+    style = str(payload.get("style") or "Cinema 35mm").strip()[:80]
+    camera = str(payload.get("camera") or "Auto Storyboard").strip()[:80]
+    lighting = str(payload.get("lighting") or "Golden Hour").strip()[:80]
+    ratio = str(payload.get("ratio") or "16:9").strip()[:16]
+    scenes_count = max(1, min(120, int(payload.get("scenes_count") or 3)))
+
+    if kind == "image":
+        llm_prompt = (
+            "You are Genisi Art Agent 1, an elite visual director combining the best of Google Flow & Higgsfield Cinema Studio.\n"
+            f"User idea: {idea}\n"
+            f"Style: {style} | Lighting: {lighting} | Aspect ratio: {ratio}\n"
+            "Return ONLY a valid single JSON object (no markdown fences) with keys:\n"
+            '{"title":"short Arabic/English title","prompt":"ultra-detailed English prompt (60-95 words) with subject, lens, composition, lighting, textures, color grading, photoreal/art quality tags, aspect ratio","style_notes":"1 short helpful tip in the user language"}'
+        )
+        raw, engine = await _run_art_agent_llm(llm_prompt)
+        parsed = _extract_json_object(raw) or {}
+        final_prompt = str(parsed.get("prompt") or "").strip()
+        if len(final_prompt) < 25:
+            final_prompt = (
+                f"{idea}, {style} visual aesthetic, {lighting} cinematic lighting, crisp focus, rich textures, "
+                f"balanced color grading, composed for {ratio} frame, masterwork quality, ultra detailed"
+            )
+        return {
+            "ok": True,
+            "kind": "image",
+            "engine": engine,
+            "title": str(parsed.get("title") or idea[:48]),
+            "prompt": final_prompt,
+            "style_notes": str(parsed.get("style_notes") or f"{style} · {lighting} · {ratio}"),
+        }
+
+    # Multi-scene Video Storyboard mode (supports up to 120 scenes = 10 minutes max!)
+    # When >12 scenes, ask the LLM for 12 rich narrative beats and expand cleanly across all shots to avoid JSON truncation.
+    llm_beats = min(scenes_count, 12)
+    total_sec = scenes_count * 5
+    llm_prompt = (
+        "You are Genisi Art Agent 1, an elite AI film director inspired by Google Flow Scenebuilder and Higgsfield Cinema Studio.\n"
+        f"Break this video idea into EXACTLY {llm_beats} cohesive narrative beats/shots covering a full {total_sec}-second film ({scenes_count} total 5-second clips).\n"
+        f"User idea: {idea}\n"
+        f"Visual style: {style} | Lighting: {lighting} | Camera preference: {camera} | Aspect ratio: {ratio}\n"
+        "Return ONLY a valid single JSON object (no markdown fences):\n"
+        '{"title":"film title","continuity_bible":"exact recurring character/subject appearance, wardrobe, setting, and color palette kept identical across EVERY scene",'
+        '"scenes":[{"index":1,"duration":5,"camera":"specific camera move & lens","caption":"short 1-line scene description in user language","prompt":"detailed English video prompt starting with the exact continuity subject + action + camera move + style + lighting + smooth motion"}]}'
+    )
+    raw, engine = await _run_art_agent_llm(llm_prompt)
+    parsed = _extract_json_object(raw) or {}
+    continuity = str(parsed.get("continuity_bible") or f"Consistent subject from '{idea}', {style} film look, {lighting}, unified cinematic color grading, {ratio}").strip()
+    raw_scenes = parsed.get("scenes") if isinstance(parsed.get("scenes"), list) else []
+    beat_variations = [
+        "wide establishing progression",
+        "medium follow-through action",
+        "intimate close-up detail",
+        "dynamic lateral angle shift",
+        "subtle atmospheric transition",
+    ]
+    clean_scenes: list[dict[str, Any]] = []
+    for idx in range(scenes_count):
+        if raw_scenes:
+            beat_idx = min(len(raw_scenes) - 1, int(idx * len(raw_scenes) / max(1, scenes_count)))
+            src_s = raw_scenes[beat_idx] if isinstance(raw_scenes[beat_idx], dict) else {}
+        else:
+            beat_idx = idx % max(1, llm_beats)
+            src_s = {}
+        cam = str(src_s.get("camera") or (camera if camera != "Auto Storyboard" else _CAMERA_MOVES[idx % len(_CAMERA_MOVES)])).strip()
+        if scenes_count > llm_beats and camera == "Auto Storyboard":
+            cam = _CAMERA_MOVES[idx % len(_CAMERA_MOVES)]
+        base_cap = str(src_s.get("caption") or f"المشهد {idx + 1}: متابعة اللقطة ({cam})").strip()
+        cap = base_cap if scenes_count <= llm_beats else f"{base_cap} (لقطة {idx + 1})"
+        pr = str(src_s.get("prompt") or "").strip()
+        if len(pr) < 25:
+            pr = f"{continuity}. Scene {idx + 1} of {scenes_count}: {idea}, {cam}, {style}, {lighting}, smooth natural cinematic motion, cohesive atmosphere, {ratio}"
+        elif scenes_count > llm_beats:
+            var = beat_variations[idx % len(beat_variations)]
+            pr = f"{pr} Shot {idx + 1}/{scenes_count} ({var}, {cam})."
+        clean_scenes.append({
+            "index": idx + 1,
+            "duration": 5,
+            "camera": cam,
+            "caption": cap,
+            "prompt": pr,
+        })
+    return {
+        "ok": True,
+        "kind": "video",
+        "engine": engine,
+        "title": str(parsed.get("title") or idea[:48]),
+        "continuity_bible": continuity,
+        "total_duration": total_sec,
+        "scenes": clean_scenes,
+    }
+
+
+# ---------------- Genisi Labs Background Video Queue (up to 10 min / 120 scenes) + FFmpeg Merge ----------------
+import shutil as _shutil
+
+_LABS_MAX_SCENES = 120  # 120 * 5s = 600s (10 minutes max)
+_labs_jobs_mem: dict[str, dict[str, Any]] = {}
+_labs_job_tasks: dict[str, asyncio.Task[Any]] = {}
+
+
+def _labs_dir() -> Path:
+    base = Path("/app/data/labs_jobs") if Path("/app").exists() else Path("data/labs_jobs")
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _videos_dir() -> Path:
+    base = Path("/app/data/videos") if Path("/app").exists() else Path("data/videos")
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _save_labs_job(job: dict[str, Any]) -> None:
+    jid = re.sub(r"[^A-Za-z0-9_-]", "", str(job.get("id") or ""))[:64]
+    if not jid:
+        return
+    job["updated_ts"] = time.time()
+    _labs_jobs_mem[jid] = job
+    try:
+        (_labs_dir() / f"{jid}.json").write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("labs_job_save_err id=%s err=%s", jid, type(exc).__name__)
+
+
+def _load_labs_job(job_id: str) -> dict[str, Any] | None:
+    jid = re.sub(r"[^A-Za-z0-9_-]", "", str(job_id or ""))[:64]
+    if not jid:
+        return None
+    if jid in _labs_jobs_mem:
+        return _labs_jobs_mem[jid]
+    jf = _labs_dir() / f"{jid}.json"
+    if jf.is_file():
+        try:
+            job = json.loads(jf.read_text(encoding="utf-8"))
+            if isinstance(job, dict):
+                _labs_jobs_mem[jid] = job
+                return job
+        except Exception:
+            return None
+    return None
+
+
+def _labs_job_summary(job: dict[str, Any], include_scenes: bool = True) -> dict[str, Any]:
+    scenes = job.get("scenes") if isinstance(job.get("scenes"), list) else []
+    done_cnt = sum(1 for s in scenes if s.get("status") == "done" and s.get("url"))
+    err_cnt = sum(1 for s in scenes if s.get("status") == "error")
+    out: dict[str, Any] = {
+        "id": job.get("id"),
+        "title": job.get("title") or "Genisi Labs Film",
+        "ratio": job.get("ratio") or "16:9",
+        "state": job.get("state") or "paused",
+        "total_count": len(scenes),
+        "done_count": done_cnt,
+        "error_count": err_cnt,
+        "total_duration": len(scenes) * 5,
+        "current_index": job.get("current_index"),
+        "merged_url": job.get("merged_url"),
+        "merge_status": job.get("merge_status") or "idle",
+        "merge_error": job.get("merge_error") or "",
+        "ffmpeg_available": bool(_shutil.which("ffmpeg")),
+        "created_ts": job.get("created_ts"),
+        "updated_ts": job.get("updated_ts"),
+    }
+    if include_scenes:
+        out["continuity_bible"] = job.get("continuity_bible") or ""
+        out["scenes"] = scenes
+    return out
+
+
+async def _merge_labs_job_ffmpeg(job_id: str) -> str | None:
+    job = _load_labs_job(job_id)
+    if not job:
+        return None
+    ffmpeg_bin = _shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        job["merge_status"] = "error"
+        job["merge_error"] = "FFmpeg غير مثبت على الخادم حالياً — يمكنك تشغيل وتحميل كل مشهد لوحده."
+        _save_labs_job(job)
+        return None
+
+    vdir = _videos_dir()
+    clip_paths: list[Path] = []
+    for s in job.get("scenes") or []:
+        if s.get("status") != "done":
+            continue
+        tid = re.sub(r"[^A-Za-z0-9_-]", "", str(s.get("task_id") or ""))
+        if not tid:
+            continue
+        p = vdir / f"{tid}.mp4"
+        if p.is_file() and p.stat().st_size > 1000:
+            clip_paths.append(p)
+
+    if not clip_paths:
+        job["merge_status"] = "error"
+        job["merge_error"] = "لا توجد مشاهد مكتملة محفوظة على القرص للدمج."
+        _save_labs_job(job)
+        return None
+
+    job["merge_status"] = "merging"
+    job["merge_error"] = ""
+    _save_labs_job(job)
+
+    ldir = _labs_dir()
+    list_file = ldir / f"{job['id']}_concat.txt"
+    out_file = ldir / f"{job['id']}_merged.mp4"
+    lines = ["file '" + str(p.resolve()).replace("'", "'\''") + "'" for p in clip_paths]
+    list_file.write_text("\n".join(lines), encoding="utf-8")
+
+    # Fast stream copy first
+    cmd_copy = [ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", "-movflags", "+faststart", str(out_file)]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd_copy, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    _, stderr_bytes = await proc.communicate()
+
+    if proc.returncode != 0 or not out_file.is_file() or out_file.stat().st_size < 1000:
+        # Fallback: re-encode uniformly if clips have mismatched codecs/timebases
+        cmd_enc = [
+            ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out_file),
+        ]
+        proc2 = await asyncio.create_subprocess_exec(
+            *cmd_enc, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        _, stderr2 = await proc2.communicate()
+        if proc2.returncode != 0 or not out_file.is_file() or out_file.stat().st_size < 1000:
+            job["merge_status"] = "error"
+            job["merge_error"] = f"فشل دمج FFmpeg: {(stderr2 or stderr_bytes or b'').decode('utf-8', 'ignore')[-200:]}"
+            _save_labs_job(job)
+            return None
+
+    with suppress(Exception):
+        list_file.unlink()
+    job["merge_status"] = "done"
+    job["merged_url"] = f"/api/labs/jobs/{job['id']}/file"
+    job["merge_error"] = ""
+    _save_labs_job(job)
+    return job["merged_url"]
+
+
+async def _run_labs_job_loop(job_id: str) -> None:
+    try:
+        while True:
+            job = _load_labs_job(job_id)
+            if not job or job.get("state") in {"paused", "cancelled", "done"}:
+                return
+            scenes = job.get("scenes") or []
+            target = None
+            for s in scenes:
+                if s.get("status") in {"pending", "generating"}:
+                    target = s
+                    break
+            if target is None:
+                job["state"] = "done"
+                job["current_index"] = None
+                _save_labs_job(job)
+                # Auto-merge if ffmpeg is available and at least 2 clips exist
+                done_cnt = sum(1 for s in scenes if s.get("status") == "done")
+                if done_cnt >= 1 and _shutil.which("ffmpeg"):
+                    await _merge_labs_job_ffmpeg(job_id)
+                return
+
+            idx = target.get("index")
+            job["current_index"] = idx
+            target["status"] = "generating"
+            target["error"] = ""
+            _save_labs_job(job)
+
+            ratio = str(job.get("ratio") or "16:9")
+            prompt = str(target.get("prompt") or "").strip()[:1200]
+            succeeded = False
+            last_err = ""
+            for attempt in range(2):
+                job_chk = _load_labs_job(job_id)
+                if not job_chk or job_chk.get("state") in {"paused", "cancelled"}:
+                    target["status"] = "pending"
+                    _save_labs_job(job)
+                    return
+                try:
+                    mp4_bytes, remote_url = await _generate_video_via_rest_api(prompt, ratio, True)
+                    task_id = f"lab_{job_id[-8:]}_{idx:03d}_{uuid.uuid4().hex[:6]}"
+                    if mp4_bytes:
+                        (_videos_dir() / f"{task_id}.mp4").write_bytes(mp4_bytes)
+                        _video_jobs[task_id] = {
+                            "task_id": task_id,
+                            "status": "succeeded",
+                            "mime": "video/mp4",
+                            "video_url": f"/api/models/video/file/{task_id}",
+                            "remote_url": remote_url or None,
+                            "ts": time.time(),
+                        }
+                        target["task_id"] = task_id
+                        target["url"] = f"/api/models/video/file/{task_id}"
+                        target["status"] = "done"
+                        target["error"] = ""
+                        succeeded = True
+                        break
+                    elif remote_url and remote_url.startswith("https://"):
+                        target["task_id"] = task_id
+                        target["url"] = remote_url
+                        target["status"] = "done"
+                        target["error"] = ""
+                        succeeded = True
+                        break
+                    last_err = "لم يتم استلام فيديو صالح"
+                except Exception as exc:
+                    last_err = str(exc)[:180]
+                    await asyncio.sleep(2.5)
+
+            if not succeeded:
+                target["status"] = "error"
+                target["error"] = last_err or "فشل توليد المشهد"
+            _save_labs_job(job)
+            await asyncio.sleep(0.8)
+    finally:
+        _labs_job_tasks.pop(job_id, None)
+
+
+def _ensure_labs_worker(job_id: str) -> None:
+    existing = _labs_job_tasks.get(job_id)
+    if existing and not existing.done():
+        return
+    t = asyncio.create_task(_run_labs_job_loop(job_id))
+    _labs_job_tasks[job_id] = t
+
+
+@app.post("/api/labs/jobs")
+async def labs_create_job(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Create a persistent background multi-scene video render job (up to 120 scenes = 10 min max)."""
+    _rate_limit("labs-job:" + _sha(_client_ip(request)), 10, 60)
+    raw_scenes = payload.get("scenes")
+    if not isinstance(raw_scenes, list) or not raw_scenes:
+        raise HTTPException(422, "Scenes list is required")
+    ratio = str(payload.get("ratio") or "16:9").strip()
+    if ratio not in {"auto", "1:1", "16:9", "9:16", "4:3", "3:4"}:
+        ratio = "16:9"
+    scenes: list[dict[str, Any]] = []
+    for i, s in enumerate(raw_scenes[:_LABS_MAX_SCENES]):
+        if not isinstance(s, dict):
+            continue
+        p = str(s.get("prompt") or "").strip()[:1200]
+        if not p:
+            continue
+        scenes.append({
+            "index": int(s.get("index") or (i + 1)),
+            "duration": 5,
+            "camera": str(s.get("camera") or "")[:80],
+            "caption": str(s.get("caption") or f"Scene {i + 1}")[:240],
+            "prompt": p,
+            "status": "done" if s.get("status") == "done" and s.get("url") else "pending",
+            "task_id": str(s.get("task_id") or "")[:64],
+            "url": str(s.get("url") or "")[:500],
+            "error": "",
+        })
+    if not scenes:
+        raise HTTPException(422, "No valid scenes provided")
+
+    job_id = f"ljob_{uuid.uuid4().hex[:14]}"
+    job: dict[str, Any] = {
+        "id": job_id,
+        "title": str(payload.get("title") or "Genisi Labs Film").strip()[:100],
+        "ratio": ratio,
+        "continuity_bible": str(payload.get("continuity_bible") or "")[:1000],
+        "state": "running",
+        "current_index": scenes[0]["index"],
+        "merge_status": "idle",
+        "merge_error": "",
+        "merged_url": None,
+        "created_ts": time.time(),
+        "updated_ts": time.time(),
+        "scenes": scenes,
+    }
+    _save_labs_job(job)
+    _ensure_labs_worker(job_id)
+    return {"ok": True, "job": _labs_job_summary(job, include_scenes=True)}
+
+
+@app.get("/api/labs/jobs")
+async def labs_list_jobs() -> dict[str, Any]:
+    ldir = _labs_dir()
+    items: list[dict[str, Any]] = []
+    for jf in sorted(ldir.glob("ljob_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:12]:
+        j = _load_labs_job(jf.stem)
+        if j:
+            items.append(_labs_job_summary(j, include_scenes=False))
+    return {"ok": True, "jobs": items, "ffmpeg_available": bool(_shutil.which("ffmpeg"))}
+
+
+@app.get("/api/labs/jobs/{job_id}")
+async def labs_get_job(job_id: str) -> dict[str, Any]:
+    job = _load_labs_job(job_id)
+    if not job:
+        raise HTTPException(404, "Labs job not found")
+    return {"ok": True, "job": _labs_job_summary(job, include_scenes=True)}
+
+
+@app.post("/api/labs/jobs/{job_id}/control")
+async def labs_control_job(job_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    job = _load_labs_job(job_id)
+    if not job:
+        raise HTTPException(404, "Labs job not found")
+    action = str(payload.get("action") or "").strip().lower()
+    if action == "pause":
+        job["state"] = "paused"
+        _save_labs_job(job)
+    elif action == "cancel":
+        job["state"] = "cancelled"
+        _save_labs_job(job)
+    elif action == "resume":
+        if job.get("state") in {"paused", "cancelled"}:
+            job["state"] = "running"
+            for s in job.get("scenes") or []:
+                if s.get("status") == "generating":
+                    s["status"] = "pending"
+            _save_labs_job(job)
+            _ensure_labs_worker(job_id)
+    elif action == "retry_failed":
+        for s in job.get("scenes") or []:
+            if s.get("status") == "error":
+                s["status"] = "pending"
+                s["error"] = ""
+        job["state"] = "running"
+        _save_labs_job(job)
+        _ensure_labs_worker(job_id)
+    else:
+        raise HTTPException(422, "Unknown action")
+    return {"ok": True, "job": _labs_job_summary(job, include_scenes=True)}
+
+
+@app.post("/api/labs/jobs/{job_id}/merge")
+async def labs_merge_job(job_id: str) -> dict[str, Any]:
+    job = _load_labs_job(job_id)
+    if not job:
+        raise HTTPException(404, "Labs job not found")
+    url = await _merge_labs_job_ffmpeg(job_id)
+    job = _load_labs_job(job_id) or job
+    return {"ok": bool(url), "merged_url": url, "job": _labs_job_summary(job, include_scenes=True)}
+
+
+@app.get("/api/labs/jobs/{job_id}/file")
+async def labs_job_merged_file(job_id: str, request: Request) -> Response:
+    jid = re.sub(r"[^A-Za-z0-9_-]", "", str(job_id or ""))[:64]
+    out_file = _labs_dir() / f"{jid}_merged.mp4"
+    if not out_file.is_file():
+        raise HTTPException(404, "Merged video not found")
+    raw = out_file.read_bytes()
+    total = len(raw)
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=1800",
+        "Content-Disposition": f'attachment; filename="genisi-labs-{jid}.mp4"',
+    }
+    rng = request.headers.get("range")
+    if rng and rng.startswith("bytes="):
+        try:
+            start_s, end_s = rng[6:].split("-", 1)
+            start = int(start_s) if start_s else 0
+            end = int(end_s) if end_s else total - 1
+            start = max(0, min(start, total - 1))
+            end = max(start, min(end, total - 1))
+            headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+            headers["Content-Length"] = str(end - start + 1)
+            return Response(content=raw[start : end + 1], status_code=206, media_type="video/mp4", headers=headers)
+        except Exception:
+            pass
+    headers["Content-Length"] = str(total)
+    return Response(content=raw, status_code=200, media_type="video/mp4", headers=headers)

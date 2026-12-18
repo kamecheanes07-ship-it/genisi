@@ -9,3 +9,4 @@ argon2-cffi>=23.1,<26.0
 email-validator>=2.2,<3.0
 itsdangerous>=2.2,<3.0
 cryptography>=42,<47
+edge-tts>=6.1.12,<8.0
