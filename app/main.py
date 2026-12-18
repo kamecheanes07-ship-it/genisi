@@ -1668,10 +1668,17 @@ async def _start_minicpm_call(
         raise ModelUpstreamError("upload")
 
     user_msg = text or "صف محتوى هذا الملف بالتفصيل."
+    vision_rules = (
+        "CRITICAL LANGUAGE & FORMATTING RULES:\n"
+        "- Reply strictly in the user's language (Arabic, French, or English).\n"
+        "- NEVER output Chinese characters (like 微软 or any CJK characters) unless the user explicitly asks in Chinese. Write names like Microsoft as مايكروسوفت or Microsoft.\n"
+        "- When listing items, use clean consecutive numbering (1., 2., 3.) with NO blank lines containing stray pipes (|).\n"
+        "- Place any clickable links inline right next to the item text as [Title](URL), never wrapped in | ... |."
+    )
     if sys_prompt:
-        full_message = f"[System instructions]\n{sys_prompt}\n\n[User message]\n{user_msg}"
+        full_message = f"[System instructions]\n{sys_prompt}\n\n{vision_rules}\n\n[User message]\n{user_msg}"
     else:
-        full_message = user_msg
+        full_message = f"{vision_rules}\n\n[User message]\n{user_msg}"
 
     paired_hist = _pair_history_for_minicpm(clean_hist)
     payload_data = [
@@ -1732,7 +1739,11 @@ def _extract_minicpm_text(parsed: Any) -> str:
         return ""
     item = parsed[0]
     if isinstance(item, dict):
-        return str(item.get("content") or "")
+        txt = str(item.get("content") or "")
+        # Clean common stray Chinese company names or pipe-wrapped links from MiniCPM-V output
+        txt = txt.replace("微软", "Microsoft")
+        txt = re.sub(r"^[ \t]*\|[ \t]*\n([ \t]*\[[^\]]+\]\([^)]+\))[ \t]*\n[ \t]*\|[ \t]*$", r"\1", txt, flags=re.M)
+        return txt
     if isinstance(item, str):
         return item
     return ""
