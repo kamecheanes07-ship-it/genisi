@@ -1681,6 +1681,11 @@ async def _start_minicpm_call(
     else:
         full_message = f"{vision_rules}\n\n[User message]\n{user_msg}"
 
+    is_live_mode = "Genisi Live" in sys_prompt
+    eff_temp = min(temp, 0.2) if is_live_mode else min(temp, 0.45)
+    eff_top_p = min(top_p, 0.75) if is_live_mode else min(top_p, 0.85)
+    eff_top_k = min(top_k, 10) if is_live_mode else top_k
+
     paired_hist = _pair_history_for_minicpm(clean_hist)
     payload_data = [
         full_message,   # 0: message
@@ -1688,9 +1693,9 @@ async def _start_minicpm_call(
         files,          # 2: files
         False,          # 3: thinking_mode (False = fast instant reply)
         2048,           # 4: max_new_tokens
-        round(max(0.0, min(0.5, temp)), 3),
-        round(max(0.05, min(0.85, top_p)), 3),
-        top_k,
+        round(max(0.0, eff_temp), 3),
+        round(max(0.05, eff_top_p), 3),
+        int(max(0, eff_top_k)),
         16,             # 8: max_frames
         "Sampling",     # 9: generation_mode
         True,           # 10: streaming_mode
@@ -1743,8 +1748,15 @@ def _extract_minicpm_text(parsed: Any) -> str:
         txt = str(item.get("content") or "")
         # Clean common stray Chinese company names or pipe-wrapped links from MiniCPM-V output
         txt = txt.replace("微软", "مايكروسوفت")
+        # Fix fused Latin typo inside Arabic (e.g. تتميزbymوجات -> تتميز بموجات)
         txt = re.sub(r"([\u0600-\u06FF])\s*bym\s*([\u0600-\u06FF])", r"\1 بم\2", txt, flags=re.I)
+        # Collapse any accidental duplicate Arabic diacritics (e.g. ًً, ََ, ّّ)
+        txt = re.sub(r"([\u064B-\u065F])\1+", r"\1", txt)
+        # Remove unexpected CJK characters when reply is primarily Arabic
+        if re.search(r"[\u0600-\u06FF]", txt):
+            txt = re.sub(r"[\u4E00-\u9FFF]+", "", txt)
         txt = re.sub(r"^[ \t]*\|[ \t]*\n([ \t]*\[[^\]]+\]\([^)]+\))[ \t]*\n[ \t]*\|[ \t]*$", r"\1", txt, flags=re.M)
+        txt = re.sub(r"[ \t]{2,}", " ", txt)
         return txt
     if isinstance(item, str):
         return item
