@@ -4181,173 +4181,285 @@ html:not(.dark) .genisi-labs-ctrl select {
 }
 </style>
 
-<style id="v34-luxury-theme">
-  /* =========================================================
-     GENISI v34 — ULTRA-LUXURY OBSIDIAN & CRIMSON LIQUID GLASS
-     Pure CSS · Zero JS bloat · Zero extra UI clutter
-     ========================================================= */
+
+<style id="v35-gemini-hybrid-theme">
+  /* =====================================================================
+     GENISI v35 — GOOGLE GEMINI HYBRID THEME (CLASSIC + 2026 REDESIGN)
+     Every surface, menu, sidebar pill, composer, modal, table, code block
+     ===================================================================== */
   :root,
+  html,
   html.dark,
   .dark {
-    --c-canvas: #050406;
-    --c-panel: rgba(11, 8, 12, 0.78);
-    --c-soft: rgba(255, 255, 255, 0.045);
-    --c-hover: rgba(255, 255, 255, 0.075);
-    --c-sel: rgba(190, 24, 65, 0.22);
-    --c-sel-ink: #ffe4eb;
-    --c-ink: #f5f2f4;
-    --c-sub: #c6bcc2;
-    --c-faint: #7d7379;
-    --c-line: rgba(255, 255, 255, 0.075);
-    --c-card: rgba(16, 12, 17, 0.74);
-    --c-link: #fb7185;
+    /* Core Gemini 2026 Deep Charcoal + Classic Tonal Slate Tokens */
+    --c-canvas: #0f1012;          /* Deep calm Gemini dark canvas */
+    --c-panel: #17181b;           /* Tonal sidebar surface */
+    --c-soft: #1f2024;            /* Composer, user bubble, subtle chips */
+    --c-hover: #282a2f;           /* Interactive hover state */
+    --c-sel: #004a77;             /* Iconic Gemini active pill blue */
+    --c-sel-ink: #c2e7ff;         /* Crisp sky-blue active text */
+    --c-ink: #e3e3e3;             /* Primary readable text */
+    --c-sub: #c4c7c5;             /* Secondary muted text */
+    --c-faint: #8e918f;           /* Subtle metadata / captions */
+    --c-line: rgba(255, 255, 255, 0.085); /* Hairline divider */
+    --c-card: #1b1c20;            /* Menus, dropdowns, modals, cards */
+    --c-link: #8ab4f8;            /* Google Gemini link blue */
+    /* Subtle Classic Gemini Ambient Aura (Blue -> Violet -> Coral) */
     --c-glow:
-      radial-gradient(ellipse 68% 48% at 50% -6%, rgba(190, 24, 65, 0.20) 0%, rgba(110, 14, 42, 0.08) 42%, rgba(5, 4, 6, 0) 74%),
-      radial-gradient(ellipse 46% 36% at 82% 88%, rgba(159, 18, 57, 0.10) 0%, rgba(5, 4, 6, 0) 68%),
-      radial-gradient(ellipse 38% 30% at 14% 72%, rgba(255, 224, 198, 0.035) 0%, rgba(5, 4, 6, 0) 65%);
-    --c-blob-a: rgba(190, 24, 65, 0.18);
-    --c-blob-b: rgba(212, 175, 140, 0.08);
+      radial-gradient(ellipse 62% 46% at 50% 0%, rgba(66, 133, 244, 0.14) 0%, rgba(155, 114, 203, 0.08) 38%, rgba(15, 16, 18, 0) 72%),
+      radial-gradient(ellipse 40% 34% at 85% 88%, rgba(217, 101, 112, 0.07) 0%, rgba(15, 16, 18, 0) 68%),
+      radial-gradient(ellipse 36% 32% at 15% 80%, rgba(138, 180, 248, 0.06) 0%, rgba(15, 16, 18, 0) 66%);
+    --c-blob-a: rgba(66, 133, 244, 0.14);
+    --c-blob-b: rgba(155, 114, 203, 0.12);
     color-scheme: dark;
   }
 
+  /* Global Canvas & Typography */
   html, body {
-    background-color: #050406 !important;
+    background-color: #0f1012 !important;
     background-image: var(--c-glow) !important;
     background-attachment: fixed !important;
-    color: #f5f2f4 !important;
+    color: #e3e3e3 !important;
+    font-family: "Google Sans", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    letter-spacing: -0.006em;
+    letter-spacing: -0.005em;
   }
 
-  /* Cinematic Obsidian Canvas with soft ambient lighting */
   .bg-canvas {
     background-color: transparent !important;
     background-image: var(--c-glow) !important;
     background-attachment: fixed !important;
   }
 
-  /* Frosted Liquid-Glass Sidebar */
+  /* =========================================================
+     1. SIDEBAR (Classic Gemini clean tonal rail + pill states)
+     ========================================================= */
   aside,
   [data-sidebar="true"],
   .bg-panel {
-    background: rgba(10, 7, 11, 0.72) !important;
-    backdrop-filter: blur(26px) saturate(135%) !important;
-    -webkit-backdrop-filter: blur(26px) saturate(135%) !important;
-    border-color: rgba(255, 255, 255, 0.065) !important;
+    background: #17181b !important;
+    border-color: rgba(255, 255, 255, 0.07) !important;
   }
 
-  /* Elevated Hairline Glass Cards & Menus */
-  .bg-card {
-    background: rgba(16, 12, 18, 0.80) !important;
-    backdrop-filter: blur(22px) saturate(130%) !important;
-    -webkit-backdrop-filter: blur(22px) saturate(130%) !important;
-    border-color: rgba(255, 255, 255, 0.09) !important;
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+  /* Active selected sidebar items (e.g. New chat / active conversation) */
+  .bg-sel {
+    background-color: rgba(0, 74, 119, 0.58) !important;
+    color: #c2e7ff !important;
+    border-radius: 9999px !important;
+    border: 1px solid rgba(138, 180, 248, 0.18) !important;
+  }
+  .bg-sel:hover {
+    background-color: rgba(0, 74, 119, 0.78) !important;
   }
 
-  /* Luxury Headline Typography */
+  /* Sidebar hover rows */
+  aside button:hover,
+  aside a:hover {
+    background-color: rgba(255, 255, 255, 0.06) !important;
+  }
+
+  /* =========================================================
+     2. HERO GREETING (Signature Gemini Gradient Headline)
+     ========================================================= */
   h1 {
-    font-weight: 600 !important;
-    letter-spacing: -0.03em !important;
-    background: linear-gradient(180deg, #ffffff 0%, #e7dde3 58%, #b9a7b2 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
+    font-weight: 500 !important;
+    letter-spacing: -0.025em !important;
+    background: linear-gradient(90deg, #4285f4 0%, #9b72cb 50%, #d96570 100%) !important;
+    -webkit-background-clip: text !important;
+    background-clip: text !important;
     color: transparent !important;
-    text-shadow: 0 10px 38px rgba(190, 24, 65, 0.16);
+    line-height: 1.22 !important;
   }
 
-  /* Luxury Pill Composer — frosted obsidian glass + razor hairline + subtle glow */
+  /* =========================================================
+     3. COMPOSER (2026 Gemini spacious pill + classic soft glow)
+     ========================================================= */
   form:has(textarea),
   .rounded-3xl.border.border-line.bg-card,
   .rounded-\[28px\].border,
   .rounded-\[26px\].border {
-    border-color: rgba(255, 255, 255, 0.11) !important;
-    box-shadow:
-      0 22px 60px rgba(0, 0, 0, 0.62),
-      0 0 0 1px rgba(190, 24, 65, 0.16),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
-    transition: border-color 0.25s cubic-bezier(0.22, 1, 0.36, 1),
-                box-shadow 0.25s cubic-bezier(0.22, 1, 0.36, 1) !important;
+    background: #1b1c20 !important;
+    border: 1px solid rgba(255, 255, 255, 0.095) !important;
+    border-radius: 28px !important;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.04) !important;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease !important;
   }
   form:has(textarea):focus-within,
   .rounded-3xl.border.border-line.bg-card:focus-within,
   .rounded-\[28px\].border:focus-within,
   .rounded-\[26px\].border:focus-within {
-    border-color: rgba(244, 63, 94, 0.42) !important;
+    background: #1f2025 !important;
+    border-color: rgba(138, 180, 248, 0.42) !important;
     box-shadow:
-      0 24px 64px rgba(0, 0, 0, 0.70),
-      0 0 0 1px rgba(244, 63, 94, 0.28),
-      0 0 42px rgba(190, 24, 65, 0.14),
-      inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
+      0 14px 40px rgba(0, 0, 0, 0.50),
+      0 0 0 1px rgba(138, 180, 248, 0.16),
+      0 0 32px rgba(66, 133, 244, 0.10) !important;
+  }
+  textarea::placeholder,
+  input::placeholder {
+    color: #8e918f !important;
   }
 
-  /* Editorial Reading Comfort for Messages */
-  .prose {
-    color: #efe9ed !important;
-    line-height: 1.75 !important;
+  /* =========================================================
+     4. MENUS, DROPDOWNS, POPOVERS & MODALS (Every floating box)
+     ========================================================= */
+  .bg-card,
+  [role="menu"],
+  [role="dialog"],
+  .rounded-2xl.border.border-line.bg-card,
+  .rounded-3xl.border.border-line {
+    background: #1e1f23 !important;
+    border-color: rgba(255, 255, 255, 0.095) !important;
+    color: #e3e3e3 !important;
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.03) !important;
+    backdrop-filter: blur(20px) !important;
+    -webkit-backdrop-filter: blur(20px) !important;
   }
-  .prose strong { color: #ffffff !important; }
+  [role="menu"] button,
+  [role="menuitem"] {
+    border-radius: 12px !important;
+    color: #e3e3e3 !important;
+    transition: background-color 0.14s ease, color 0.14s ease !important;
+  }
+  [role="menu"] button:hover,
+  [role="menuitem"]:hover {
+    background-color: rgba(138, 180, 248, 0.12) !important;
+    color: #ffffff !important;
+  }
+
+  /* Model picker pill inside composer */
+  button:has(svg) {
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease !important;
+  }
+
+  /* =========================================================
+     5. SUGGESTION CHIPS & HOME CARDS
+     ========================================================= */
+  .bg-soft {
+    background-color: #1f2024 !important;
+  }
+  .bg-hover,
+  .hover\:bg-hover:hover {
+    background-color: #282a2f !important;
+  }
+  .hover\:bg-soft:hover {
+    background-color: #25272b !important;
+  }
+
+  /* =========================================================
+     6. CHAT BUBBLES & EDITORIAL TYPOGRAPHY
+     ========================================================= */
+  /* User message bubble — Classic Gemini soft slate capsule */
+  .max-w-\[560px\].whitespace-pre-wrap.rounded-3xl.bg-soft {
+    background: #282a2c !important;
+    color: #e3e3e3 !important;
+    border: 1px solid rgba(255, 255, 255, 0.05) !important;
+    border-radius: 24px !important;
+    box-shadow: none !important;
+  }
+
+  /* Assistant prose — ultra-clean reading hierarchy */
+  .prose {
+    color: #e3e3e3 !important;
+    line-height: 1.72 !important;
+  }
+  .prose h1, .prose h2, .prose h3, .prose strong {
+    color: #f4f4f5 !important;
+    background: none !important;
+    -webkit-text-fill-color: initial !important;
+  }
   .prose a {
-    color: #fb7185 !important;
-    text-decoration-color: rgba(251, 113, 133, 0.4) !important;
+    color: #8ab4f8 !important;
+    text-decoration-color: rgba(138, 180, 248, 0.35) !important;
+  }
+  .prose a:hover {
+    color: #aecbfa !important;
+    text-decoration-color: rgba(174, 203, 250, 0.7) !important;
+  }
+  .prose blockquote {
+    border-left-color: #8ab4f8 !important;
+    color: #c4c7c5 !important;
+    background: rgba(138, 180, 248, 0.06) !important;
+    border-radius: 0 12px 12px 0 !important;
+    padding: 8px 14px !important;
   }
   .prose pre {
-    background: rgba(11, 9, 14, 0.92) !important;
-    border: 1px solid rgba(255, 255, 255, 0.085) !important;
+    background: #17181c !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
     border-radius: 16px !important;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04) !important;
+  }
+  .prose code:not(pre code) {
+    background: rgba(138, 180, 248, 0.12) !important;
+    color: #c2e7ff !important;
+    border-radius: 6px !important;
+    padding: 2px 6px !important;
+  }
+  .prose table {
+    border-color: rgba(255, 255, 255, 0.09) !important;
+    border-radius: 12px !important;
+    overflow: hidden;
+  }
+  .prose th {
+    background: #1f2024 !important;
+    color: #f1f3f4 !important;
+  }
+  .prose td {
+    border-color: rgba(255, 255, 255, 0.07) !important;
   }
 
-  /* User Message Bubble — matte glass capsule */
-  .max-w-\[560px\].whitespace-pre-wrap.rounded-3xl.bg-soft {
-    background: rgba(255, 255, 255, 0.065) !important;
-    border: 1px solid rgba(255, 255, 255, 0.09) !important;
-    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
-    color: #faf7f9 !important;
-  }
-
-  /* Primary Crimson Buttons — refined velvet gradient (not loud neon) */
+  /* Neutralize old loud crimson accent buttons to Gemini blue */
   button.bg-\[\#e11d48\],
   button.bg-\[\#be123c\],
   button.bg-rose-600 {
-    background: linear-gradient(135deg, #c81e4a 0%, #8f1438 100%) !important;
-    border: 1px solid rgba(255, 224, 232, 0.18) !important;
-    box-shadow: 0 8px 24px rgba(159, 18, 57, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
+    background: #a8c7fa !important;
+    color: #062e6f !important;
+    border: none !important;
+    box-shadow: 0 4px 16px rgba(66, 133, 244, 0.25) !important;
   }
   button.bg-\[\#e11d48\]:hover,
   button.bg-\[\#be123c\]:hover,
   button.bg-rose-600:hover {
-    background: linear-gradient(135deg, #db2757 0%, #a31840 100%) !important;
+    background: #c2e7ff !important;
   }
 
-  /* Refined Hairline Borders & Smooth Transitions */
-  button, a {
-    transition: background-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-                border-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-                color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-                transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  /* =========================================================
+     7. BORDERS, INPUTS, SCROLLBARS & SELECTION
+     ========================================================= */
+  .border-line {
+    border-color: rgba(255, 255, 255, 0.085) !important;
   }
-  .border-line { border-color: rgba(255, 255, 255, 0.075) !important; }
-
-  /* Ultra-thin Luxury Scrollbars */
+  input, select, textarea {
+    color: #e3e3e3 !important;
+  }
   .thin-scroll::-webkit-scrollbar,
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.14);
     border-radius: 999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(244, 63, 94, 0.42);
+    background: rgba(138, 180, 248, 0.42);
   }
-
-  /* Crisp Selection Color */
   ::selection {
-    background: rgba(225, 29, 72, 0.34);
+    background: rgba(66, 133, 244, 0.34);
     color: #ffffff;
   }
 
+  /* Mobile polish */
+  @media (max-width: 640px) {
+    .rounded-3xl.border.border-line.bg-card,
+    form:has(textarea) {
+      border-radius: 24px !important;
+    }
+    h1 {
+      font-size: clamp(1.7rem, 7vw, 2.2rem) !important;
+    }
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition-duration: 0.01ms !important; }
   }
