@@ -193,6 +193,21 @@ async def startup() -> None:
         f"version={WINDOWS12_PROMPT_VERSION} chars={prompt_info['chars']} "
         f"sha256={prompt_info['sha256']}"
     )
+    # Auto-resume any interrupted Labs background video jobs after container restart
+    try:
+        for jf in sorted(_labs_dir().glob("ljob_*.json")):
+            j = _load_labs_job(jf.stem)
+            if j and j.get("state") == "running":
+                changed = False
+                for s in j.get("scenes") or []:
+                    if s.get("status") == "generating":
+                        s["status"] = "pending"
+                        changed = True
+                if changed:
+                    _save_labs_job(j)
+                _ensure_labs_worker(j["id"])
+    except Exception as exc:
+        logger.warning("labs_startup_resume_err err=%s", type(exc).__name__)
 
 
 @app.on_event("shutdown")
@@ -202,6 +217,9 @@ async def shutdown() -> None:
         _cleanup_task.cancel()
     if _scheduler_task and not _scheduler_task.done():
         _scheduler_task.cancel()
+    for _t in list(_labs_job_tasks.values()):
+        if _t and not _t.done():
+            _t.cancel()
 
 
 @app.get("/classic", response_class=HTMLResponse)
@@ -2486,6 +2504,7 @@ async def model_image_edit(request: Request, payload: dict[str, Any] = Body(...)
             raise HTTPException(422, "يرجى إرفاق صورة أو تمرير رابط صورة عام")
 
         edit_attempts = [
+            ("https://prexzyapis.com/ai/imgtoimg", {"image": public_img_url, "prompt": prompt}),
             (f"{IMAGE_API_BASE_URL}/ai/imageedit", {"prompt": prompt, "image": public_img_url}),
             (f"{OMEGATECH_AI_BASE_URL}/Nanobana-extra", {"action": "edit", "image": public_img_url, "prompt": prompt}),
             (f"{OMEGATECH_AI_BASE_URL}/flux", {"action": "edit", "prompt": prompt, "imageUrl": public_img_url}),
@@ -2576,7 +2595,7 @@ def _extract_video_url_from_json(obj: Any) -> str:
     return ""
 
 
-async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> tuple[bytes | None, str]:
+async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool, image_url: str = "", image2_url: str = "") -> tuple[bytes | None, str]:
     """Call free unlimited Txt2video API directly from Python with generous timeout and clean retry."""
     clean_ratio = ratio if ratio in {"auto", "1:1", "16:9", "9:16", "4:3", "3:4"} else "auto"
     sound_str = "true" if sound else "false"
@@ -2600,6 +2619,10 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
                     "ratio": "16:9" if clean_ratio == "auto" else clean_ratio,
                     "audio": cur_audio,
                 }
+                if image_url:
+                    vid_params["image"] = image_url
+                if image2_url:
+                    vid_params["image2"] = image2_url
                 r = await client.get(
                     "https://prexzyapis.com/ai/hapgeta-video",
                     params=vid_params,
@@ -2706,13 +2729,13 @@ async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> 
     raise RuntimeError(last_err)
 
 
-async def _execute_video_job(task_id: str, prompt: str, ratio: str, sound: bool) -> None:
+async def _execute_video_job(task_id: str, prompt: str, ratio: str, sound: bool, image_url: str = "", image2_url: str = "") -> None:
     job = _video_jobs.get(task_id)
     if not job:
         return
     try:
         job["step"] = "generating"
-        mp4_bytes, remote_url = await _generate_video_via_rest_api(prompt, ratio, sound)
+        mp4_bytes, remote_url = await _generate_video_via_rest_api(prompt, ratio, sound, image_url=image_url, image2_url=image2_url)
         if mp4_bytes:
             try:
                 _vdir = Path("/app/data/videos") if Path("/app").exists() else Path("data/videos")
@@ -2762,6 +2785,39 @@ async def model_video_submit(request: Request, payload: dict[str, Any] = Body(..
     if ratio not in {"auto", "1:1", "16:9", "9:16", "4:3", "3:4"}:
         ratio = "auto"
     sound = payload.get("sound") is not False
+    image_url = str(payload.get("image_url") or payload.get("image") or "").strip()
+    image2_url = str(payload.get("image2_url") or payload.get("image2") or "").strip()
+    image_b64 = _strip_data_uri_prefix(payload.get("image_base64") or "")
+    image2_b64 = _strip_data_uri_prefix(payload.get("image2_base64") or "")
+    in_mime = str(payload.get("mime") or "image/jpeg").split(";")[0].strip().lower()
+    if not in_mime.startswith("image/"):
+        in_mime = "image/jpeg"
+
+    async def _resolve_public_img(url_val: str, b64_val: str, tag: str) -> str:
+        if url_val.startswith("https://"):
+            return _validate_public_https_url(url_val)
+        if b64_val:
+            raw_img = base64.b64decode(b64_val)
+            if len(raw_img) > 20 * 1024 * 1024:
+                raise HTTPException(413, "حجم الصورة يتجاوز الحد المسموح")
+            ext = "jpg" if ("jpeg" in in_mime or "jpg" in in_mime) else ("webp" if "webp" in in_mime else "png")
+            async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as _cl:
+                pub = await _upload_to_public_temp_host(_cl, raw_img, f"vid-{tag}.{ext}", in_mime)
+                if pub:
+                    return pub
+            # Fallback: save locally and serve from public temp URL
+            tdir = Path("/app/data/temp_public") if Path("/app").exists() else Path("data/temp_public")
+            tdir.mkdir(parents=True, exist_ok=True)
+            fname = f"v_{uuid.uuid4().hex[:14]}.{ext}"
+            (tdir / fname).write_bytes(raw_img)
+            scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+            host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+            if host:
+                return f"{scheme}://{host}/api/media/temp/{fname}"
+        return ""
+
+    resolved_img1 = await _resolve_public_img(image_url, image_b64, "1")
+    resolved_img2 = await _resolve_public_img(image2_url, image2_b64, "2")
 
     _prune_video_jobs()
     task_id = f"vid_{uuid.uuid4().hex[:18]}"
@@ -2769,9 +2825,11 @@ async def model_video_submit(request: Request, payload: dict[str, Any] = Body(..
         "task_id": task_id,
         "status": "processing",
         "step": "queued",
+        "image_url": resolved_img1 or None,
+        "image2_url": resolved_img2 or None,
         "ts": time.time(),
     }
-    bg_task = asyncio.create_task(_execute_video_job(task_id, prompt, ratio, sound))
+    bg_task = asyncio.create_task(_execute_video_job(task_id, prompt, ratio, sound, resolved_img1, resolved_img2))
     _video_tasks[task_id] = bg_task
     bg_task.add_done_callback(lambda _: _video_tasks.pop(task_id, None))
     return {"ok": True, "status": "processing", "task_id": task_id}
@@ -2842,7 +2900,7 @@ async def model_video_file(task_id: str, request: Request) -> Response:
             raw = None
     if not isinstance(raw, (bytes, bytearray)) or not raw:
         raise HTTPException(404, "ملف الفيديو غير موجود أو انتهت صلاحيته المؤقتة")
-    mime = str(job.get("mime") or "video/mp4")
+    mime = str((job or {}).get("mime") or "video/mp4")
     total = len(raw)
     base_headers = {
         "Accept-Ranges": "bytes",
@@ -3409,3 +3467,764 @@ def next_export_file(asset_path: str) -> FileResponse:
     if not target.is_file():
         raise HTTPException(404, "Not found")
     return FileResponse(target, headers={"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+
+# ---------------- Share Links & Real Notebooks (NotebookLM-style) ----------------
+_SHARE_STORE_PATH = Path("/app/data/shared_items.json")
+_NB_STORE_PATH = Path("/app/data/notebooks.json")
+_EXTRA_STORE_LOCK = threading.Lock()
+
+
+def _load_json_store(path: Path, default: Any) -> Any:
+    try:
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return default
+
+
+def _save_json_store(path: Path, data: Any) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("store_save_failed path=%s err=%s", path, exc)
+
+
+@app.post("/api/share")
+async def create_share_link(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    title = str(payload.get("title") or "Shared Genisi Chat")[:120]
+    raw_msgs = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+    clean_msgs: list[dict[str, Any]] = []
+    for m in raw_msgs[-60:]:
+        if not isinstance(m, dict):
+            continue
+        role = "user" if m.get("role") == "user" else "assistant"
+        text = str(m.get("text") or m.get("content") or "")[:60000]
+        if text or m.get("files"):
+            clean_msgs.append({"id": str(m.get("id") or uuid.uuid4().hex[:10]), "role": role, "text": text})
+    if not clean_msgs:
+        raise HTTPException(422, "Nothing to share")
+    sid = uuid.uuid4().hex[:10]
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_SHARE_STORE_PATH, {})
+        if not isinstance(store, dict):
+            store = {}
+        store[sid] = {"id": sid, "title": title, "messages": clean_msgs, "created_at": int(time.time())}
+        if len(store) > 500:
+            oldest = sorted(store.items(), key=lambda kv: kv[1].get("created_at", 0))[:100]
+            for k, _ in oldest:
+                store.pop(k, None)
+        _save_json_store(_SHARE_STORE_PATH, store)
+    return {"ok": True, "id": sid, "url": f"/?share={sid}"}
+
+
+@app.get("/api/share/{share_id}")
+async def get_share_item(share_id: str) -> dict[str, Any]:
+    sid = re.sub(r"[^a-zA-Z0-9_-]", "", share_id or "")[:32]
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_SHARE_STORE_PATH, {})
+        item = store.get(sid) if isinstance(store, dict) else None
+    if not item:
+        raise HTTPException(404, "Shared chat not found")
+    return {"ok": True, "item": item}
+
+
+@app.get("/api/notebooks")
+async def list_notebooks(request: Request) -> dict[str, Any]:
+    cid = re.sub(r"[^a-zA-Z0-9_-]", "", request.headers.get("x-client-id") or "default")[:48]
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_NB_STORE_PATH, {})
+        items = store.get(cid, []) if isinstance(store, dict) else []
+    return {"ok": True, "notebooks": items}
+
+
+@app.post("/api/notebooks")
+async def create_notebook(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    cid = re.sub(r"[^a-zA-Z0-9_-]", "", request.headers.get("x-client-id") or "default")[:48]
+    name = str(payload.get("name") or "").strip()[:80]
+    if not name:
+        raise HTTPException(422, "Notebook name required")
+    nb_id = "nb_" + uuid.uuid4().hex[:10]
+    new_nb = {"id": nb_id, "name": name, "sources": [], "created_at": int(time.time())}
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_NB_STORE_PATH, {})
+        if not isinstance(store, dict):
+            store = {}
+        cur = store.get(cid, [])
+        if not isinstance(cur, list):
+            cur = []
+        # Deduplicate by name
+        existing = next((x for x in cur if x.get("name") == name), None)
+        if existing:
+            return {"ok": True, "notebook": existing}
+        cur.insert(0, new_nb)
+        store[cid] = cur[:50]
+        _save_json_store(_NB_STORE_PATH, store)
+    return {"ok": True, "notebook": new_nb}
+
+
+@app.post("/api/notebooks/{nb_id}/sources")
+async def add_notebook_source(nb_id: str, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    cid = re.sub(r"[^a-zA-Z0-9_-]", "", request.headers.get("x-client-id") or "default")[:48]
+    title = str(payload.get("title") or "Source note").strip()[:120]
+    content = str(payload.get("content") or "").strip()[:40000]
+    if not content:
+        raise HTTPException(422, "Source content required")
+    src_obj = {"id": "src_" + uuid.uuid4().hex[:8], "title": title, "content": content, "added_at": int(time.time())}
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_NB_STORE_PATH, {})
+        cur = store.get(cid, []) if isinstance(store, dict) else []
+        target = next((x for x in cur if x.get("id") == nb_id or x.get("name") == nb_id), None)
+        if not target:
+            target = {"id": nb_id, "name": str(payload.get("name") or nb_id)[:80], "sources": [], "created_at": int(time.time())}
+            cur.insert(0, target)
+            store[cid] = cur[:50]
+        sources = target.setdefault("sources", [])
+        sources.insert(0, src_obj)
+        target["sources"] = sources[:20]
+        _save_json_store(_NB_STORE_PATH, store)
+    return {"ok": True, "notebook": target, "source": src_obj}
+
+
+@app.delete("/api/notebooks/{nb_id}")
+async def delete_notebook(nb_id: str, request: Request) -> dict[str, Any]:
+    cid = re.sub(r"[^a-zA-Z0-9_-]", "", request.headers.get("x-client-id") or "default")[:48]
+    with _EXTRA_STORE_LOCK:
+        store = _load_json_store(_NB_STORE_PATH, {})
+        cur = store.get(cid, []) if isinstance(store, dict) else []
+        store[cid] = [x for x in cur if x.get("id") != nb_id and x.get("name") != nb_id]
+        _save_json_store(_NB_STORE_PATH, store)
+    return {"ok": True}
+
+
+# ---------------- Genisi Labs & Art Agent 1 (Aether primary -> Atlas fallback) ----------------
+_CAMERA_MOVES = [
+    "wide establishing drone shot slowly gliding forward",
+    "smooth dolly-in medium shot revealing rich details",
+    "cinematic 360-degree orbit tracking around the subject",
+    "low-angle tracking follow shot with subtle parallax",
+    "intimate close-up rack focus with shallow depth of field",
+    "dramatic crane-up pull-back shot ending on a grand vista",
+]
+
+
+def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
+    if not raw_text:
+        return None
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw_text, flags=re.I).strip()
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I).strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    blob = cleaned[start:end + 1]
+    for candidate in (blob, re.sub(r",\s*([}\]])", r"\1", blob)):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            continue
+    return None
+
+
+async def _run_art_agent_llm(prompt: str) -> tuple[str, str]:
+    """Run Genisi Art Agent 1 using Genisi 5 Aether (strongest & most stable), falling back to Atlas."""
+    # 1) Primary: Genisi 5 Aether (MiniCPM5-15B-A2.5B)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=12.0), follow_redirects=True) as client:
+            call_url, event_id = await _start_aether_gradio_call(client, prompt, [])
+            async with client.stream(
+                "GET",
+                f"{call_url}/{event_id}",
+                headers=_hf_space_headers(AETHER_SPACE_URL, accept="text/event-stream"),
+                timeout=60.0,
+            ) as upstream:
+                if upstream.status_code < 400:
+                    latest = ""
+                    async with aclosing(_qwen_sse_events(upstream, idle_limit=55.0)) as events:
+                        async for item in events:
+                            if item is None:
+                                continue
+                            ev, raw_data, _ = item
+                            if ev == "error":
+                                break
+                            if ev in {"generating", "complete"}:
+                                got = _extract_aether_text(raw_data)
+                                if got and not got.startswith("Error:"):
+                                    latest = got
+                            if ev == "complete" and latest:
+                                return latest, "Genisi 5 Aether"
+                    if latest:
+                        return latest, "Genisi 5 Aether"
+    except Exception as exc:
+        logger.warning("art_agent_aether_fallback err=%s", type(exc).__name__)
+
+    # 2) Fallback: Genisi 4 Atlas (Qwen3.5 Omni offline-demo)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=12.0), follow_redirects=True) as client:
+            data = [prompt, None, None, None, [], "You are Genisi Art Agent 1, a world-class film director and prompt engineer. Return ONLY valid JSON.", 0.6, 0.9, 30]
+            call_url, event_id = await _start_qwen_gradio_call(client, data, "chat_predict", QWEN_OMNI_SPACE_URL)
+            async with client.stream(
+                "GET",
+                f"{call_url}/{event_id}",
+                headers=_hf_space_headers(QWEN_OMNI_SPACE_URL, accept="text/event-stream"),
+                timeout=60.0,
+            ) as upstream:
+                if upstream.status_code < 400:
+                    latest = ""
+                    async with aclosing(_qwen_sse_events(upstream, idle_limit=55.0)) as events:
+                        async for item in events:
+                            if item is None:
+                                continue
+                            ev, raw_data, _ = item
+                            if ev == "error":
+                                break
+                            if ev in {"generating", "complete"} and raw_data and raw_data != "null":
+                                with suppress(ValueError, TypeError):
+                                    got = _extract_qwen_assistant_text(json.loads(raw_data))
+                                    if got:
+                                        latest = got
+                            if ev == "complete" and latest:
+                                return latest, "Genisi 4 Atlas"
+                    if latest:
+                        return latest, "Genisi 4 Atlas"
+    except Exception as exc:
+        logger.warning("art_agent_atlas_fallback err=%s", type(exc).__name__)
+
+    return "", "Genisi Art Agent 1 (Director Engine)"
+
+
+@app.post("/api/labs/art-agent")
+async def labs_art_agent(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Genisi Art Agent 1: turns a simple idea into a pro image prompt or cohesive multi-scene video storyboard."""
+    _rate_limit("labs-art:" + _sha(_client_ip(request)), 20, 60)
+    idea = str(payload.get("idea") or "").strip()[:1500]
+    if not idea:
+        raise HTTPException(422, "Idea is required")
+    kind = "video" if str(payload.get("kind") or "image").lower() == "video" else "image"
+    style = str(payload.get("style") or "Cinema 35mm").strip()[:80]
+    camera = str(payload.get("camera") or "Auto Storyboard").strip()[:80]
+    lighting = str(payload.get("lighting") or "Golden Hour").strip()[:80]
+    ratio = str(payload.get("ratio") or "16:9").strip()[:16]
+    scenes_count = max(1, min(120, int(payload.get("scenes_count") or 3)))
+
+    if kind == "image":
+        llm_prompt = (
+            "You are Genisi Art Agent 1, an elite visual director combining the best of Google Flow & Higgsfield Cinema Studio.\n"
+            f"User idea: {idea}\n"
+            f"Style: {style} | Lighting: {lighting} | Aspect ratio: {ratio}\n"
+            "Return ONLY a valid single JSON object (no markdown fences) with keys:\n"
+            '{"title":"short Arabic/English title","prompt":"ultra-detailed English prompt (60-95 words) with subject, lens, composition, lighting, textures, color grading, photoreal/art quality tags, aspect ratio","style_notes":"1 short helpful tip in the user language"}'
+        )
+        raw, engine = await _run_art_agent_llm(llm_prompt)
+        parsed = _extract_json_object(raw) or {}
+        final_prompt = str(parsed.get("prompt") or "").strip()
+        if len(final_prompt) < 25:
+            final_prompt = (
+                f"{idea}, {style} visual aesthetic, {lighting} cinematic lighting, crisp focus, rich textures, "
+                f"balanced color grading, composed for {ratio} frame, masterwork quality, ultra detailed"
+            )
+        return {
+            "ok": True,
+            "kind": "image",
+            "engine": engine,
+            "title": str(parsed.get("title") or idea[:48]),
+            "prompt": final_prompt,
+            "style_notes": str(parsed.get("style_notes") or f"{style} · {lighting} · {ratio}"),
+        }
+
+    # Multi-scene Video Storyboard mode (supports up to 120 scenes = 10 minutes max!)
+    # When >12 scenes, ask the LLM for 12 rich narrative beats and expand cleanly across all shots to avoid JSON truncation.
+    llm_beats = min(scenes_count, 12)
+    total_sec = scenes_count * 5
+    llm_prompt = (
+        "You are Genisi Art Agent 1, an elite AI film director inspired by Google Flow Scenebuilder and Higgsfield Cinema Studio.\n"
+        f"Break this video idea into EXACTLY {llm_beats} cohesive narrative beats/shots covering a full {total_sec}-second film ({scenes_count} total 5-second clips).\n"
+        f"User idea: {idea}\n"
+        f"Visual style: {style} | Lighting: {lighting} | Camera preference: {camera} | Aspect ratio: {ratio}\n"
+        "Return ONLY a valid single JSON object (no markdown fences):\n"
+        '{"title":"film title","continuity_bible":"exact recurring character/subject appearance, wardrobe, setting, and color palette kept identical across EVERY scene",'
+        '"scenes":[{"index":1,"duration":5,"camera":"specific camera move & lens","caption":"short 1-line scene description in user language","prompt":"detailed English video prompt starting with the exact continuity subject + action + camera move + style + lighting + smooth motion"}]}'
+    )
+    raw, engine = await _run_art_agent_llm(llm_prompt)
+    parsed = _extract_json_object(raw) or {}
+    continuity = str(parsed.get("continuity_bible") or f"Consistent subject from '{idea}', {style} film look, {lighting}, unified cinematic color grading, {ratio}").strip()
+    raw_scenes = parsed.get("scenes") if isinstance(parsed.get("scenes"), list) else []
+    beat_variations = [
+        "wide establishing progression",
+        "medium follow-through action",
+        "intimate close-up detail",
+        "dynamic lateral angle shift",
+        "subtle atmospheric transition",
+    ]
+    clean_scenes: list[dict[str, Any]] = []
+    for idx in range(scenes_count):
+        if raw_scenes:
+            beat_idx = min(len(raw_scenes) - 1, int(idx * len(raw_scenes) / max(1, scenes_count)))
+            src_s = raw_scenes[beat_idx] if isinstance(raw_scenes[beat_idx], dict) else {}
+        else:
+            beat_idx = idx % max(1, llm_beats)
+            src_s = {}
+        cam = str(src_s.get("camera") or (camera if camera != "Auto Storyboard" else _CAMERA_MOVES[idx % len(_CAMERA_MOVES)])).strip()
+        if scenes_count > llm_beats and camera == "Auto Storyboard":
+            cam = _CAMERA_MOVES[idx % len(_CAMERA_MOVES)]
+        base_cap = str(src_s.get("caption") or f"المشهد {idx + 1}: متابعة اللقطة ({cam})").strip()
+        cap = base_cap if scenes_count <= llm_beats else f"{base_cap} (لقطة {idx + 1})"
+        pr = str(src_s.get("prompt") or "").strip()
+        if len(pr) < 25:
+            pr = f"{continuity}. Scene {idx + 1} of {scenes_count}: {idea}, {cam}, {style}, {lighting}, smooth natural cinematic motion, cohesive atmosphere, {ratio}"
+        elif scenes_count > llm_beats:
+            var = beat_variations[idx % len(beat_variations)]
+            pr = f"{pr} Shot {idx + 1}/{scenes_count} ({var}, {cam})."
+        clean_scenes.append({
+            "index": idx + 1,
+            "duration": 5,
+            "camera": cam,
+            "caption": cap,
+            "prompt": pr,
+        })
+    return {
+        "ok": True,
+        "kind": "video",
+        "engine": engine,
+        "title": str(parsed.get("title") or idea[:48]),
+        "continuity_bible": continuity,
+        "total_duration": total_sec,
+        "scenes": clean_scenes,
+    }
+
+
+# ---------------- Genisi Labs Background Video Queue (up to 10 min / 120 scenes) + FFmpeg Merge ----------------
+import shutil as _shutil
+
+_LABS_MAX_SCENES = 120  # 120 * 5s = 600s (10 minutes max)
+_labs_jobs_mem: dict[str, dict[str, Any]] = {}
+_labs_job_tasks: dict[str, asyncio.Task[Any]] = {}
+
+
+def _labs_dir() -> Path:
+    base = Path("/app/data/labs_jobs") if Path("/app").exists() else Path("data/labs_jobs")
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _videos_dir() -> Path:
+    base = Path("/app/data/videos") if Path("/app").exists() else Path("data/videos")
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _save_labs_job(job: dict[str, Any]) -> None:
+    jid = re.sub(r"[^A-Za-z0-9_-]", "", str(job.get("id") or ""))[:64]
+    if not jid:
+        return
+    job["updated_ts"] = time.time()
+    _labs_jobs_mem[jid] = job
+    try:
+        (_labs_dir() / f"{jid}.json").write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("labs_job_save_err id=%s err=%s", jid, type(exc).__name__)
+
+
+def _load_labs_job(job_id: str) -> dict[str, Any] | None:
+    jid = re.sub(r"[^A-Za-z0-9_-]", "", str(job_id or ""))[:64]
+    if not jid:
+        return None
+    if jid in _labs_jobs_mem:
+        return _labs_jobs_mem[jid]
+    jf = _labs_dir() / f"{jid}.json"
+    if jf.is_file():
+        try:
+            job = json.loads(jf.read_text(encoding="utf-8"))
+            if isinstance(job, dict):
+                _labs_jobs_mem[jid] = job
+                return job
+        except Exception:
+            return None
+    return None
+
+
+def _labs_job_summary(job: dict[str, Any], include_scenes: bool = True) -> dict[str, Any]:
+    scenes = job.get("scenes") if isinstance(job.get("scenes"), list) else []
+    done_cnt = sum(1 for s in scenes if s.get("status") == "done" and s.get("url"))
+    err_cnt = sum(1 for s in scenes if s.get("status") == "error")
+    out: dict[str, Any] = {
+        "id": job.get("id"),
+        "title": job.get("title") or "Genisi Labs Film",
+        "ratio": job.get("ratio") or "16:9",
+        "state": job.get("state") or "paused",
+        "total_count": len(scenes),
+        "done_count": done_cnt,
+        "error_count": err_cnt,
+        "total_duration": len(scenes) * 5,
+        "current_index": job.get("current_index"),
+        "merged_url": job.get("merged_url"),
+        "merge_status": job.get("merge_status") or "idle",
+        "merge_error": job.get("merge_error") or "",
+        "ffmpeg_available": bool(_shutil.which("ffmpeg")),
+        "created_ts": job.get("created_ts"),
+        "updated_ts": job.get("updated_ts"),
+    }
+    if include_scenes:
+        out["continuity_bible"] = job.get("continuity_bible") or ""
+        out["scenes"] = scenes
+    return out
+
+
+async def _merge_labs_job_ffmpeg(job_id: str) -> str | None:
+    job = _load_labs_job(job_id)
+    if not job:
+        return None
+    ffmpeg_bin = _shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        job["merge_status"] = "error"
+        job["merge_error"] = "FFmpeg غير مثبت على الخادم حالياً — يمكنك تشغيل وتحميل كل مشهد لوحده."
+        _save_labs_job(job)
+        return None
+
+    vdir = _videos_dir()
+    clip_paths: list[Path] = []
+    for s in job.get("scenes") or []:
+        if s.get("status") != "done":
+            continue
+        tid = re.sub(r"[^A-Za-z0-9_-]", "", str(s.get("task_id") or ""))
+        if not tid:
+            continue
+        p = vdir / f"{tid}.mp4"
+        if p.is_file() and p.stat().st_size > 1000:
+            clip_paths.append(p)
+
+    if not clip_paths:
+        job["merge_status"] = "error"
+        job["merge_error"] = "لا توجد مشاهد مكتملة محفوظة على القرص للدمج."
+        _save_labs_job(job)
+        return None
+
+    job["merge_status"] = "merging"
+    job["merge_error"] = ""
+    _save_labs_job(job)
+
+    ldir = _labs_dir()
+    list_file = ldir / f"{job['id']}_concat.txt"
+    out_file = ldir / f"{job['id']}_merged.mp4"
+    lines = ["file '" + str(p.resolve()).replace("'", "'\''") + "'" for p in clip_paths]
+    list_file.write_text("\n".join(lines), encoding="utf-8")
+
+    # Fast stream copy first
+    cmd_copy = [ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", "-movflags", "+faststart", str(out_file)]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd_copy, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    _, stderr_bytes = await proc.communicate()
+
+    if proc.returncode != 0 or not out_file.is_file() or out_file.stat().st_size < 1000:
+        # Fallback: re-encode uniformly if clips have mismatched codecs/timebases
+        cmd_enc = [
+            ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out_file),
+        ]
+        proc2 = await asyncio.create_subprocess_exec(
+            *cmd_enc, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        _, stderr2 = await proc2.communicate()
+        if proc2.returncode != 0 or not out_file.is_file() or out_file.stat().st_size < 1000:
+            job["merge_status"] = "error"
+            job["merge_error"] = f"فشل دمج FFmpeg: {(stderr2 or stderr_bytes or b'').decode('utf-8', 'ignore')[-200:]}"
+            _save_labs_job(job)
+            return None
+
+    with suppress(Exception):
+        list_file.unlink()
+    job["merge_status"] = "done"
+    job["merged_url"] = f"/api/labs/jobs/{job['id']}/file"
+    job["merge_error"] = ""
+    _save_labs_job(job)
+    return job["merged_url"]
+
+
+async def _run_labs_job_loop(job_id: str) -> None:
+    try:
+        while True:
+            job = _load_labs_job(job_id)
+            if not job or job.get("state") in {"paused", "cancelled", "done"}:
+                return
+            scenes = job.get("scenes") or []
+            target = None
+            for s in scenes:
+                if s.get("status") in {"pending", "generating"}:
+                    target = s
+                    break
+            if target is None:
+                job["state"] = "done"
+                job["current_index"] = None
+                _save_labs_job(job)
+                # Auto-merge if ffmpeg is available and at least 2 clips exist
+                done_cnt = sum(1 for s in scenes if s.get("status") == "done")
+                if done_cnt >= 1 and _shutil.which("ffmpeg"):
+                    await _merge_labs_job_ffmpeg(job_id)
+                return
+
+            idx = target.get("index")
+            job["current_index"] = idx
+            target["status"] = "generating"
+            target["error"] = ""
+            _save_labs_job(job)
+
+            ratio = str(job.get("ratio") or "16:9")
+            prompt = str(target.get("prompt") or "").strip()[:1200]
+            succeeded = False
+            last_err = ""
+            for attempt in range(2):
+                job_chk = _load_labs_job(job_id)
+                if not job_chk or job_chk.get("state") in {"paused", "cancelled"}:
+                    target["status"] = "pending"
+                    _save_labs_job(job)
+                    return
+                try:
+                    mp4_bytes, remote_url = await _generate_video_via_rest_api(prompt, ratio, True)
+                    task_id = f"lab_{job_id[-8:]}_{idx:03d}_{uuid.uuid4().hex[:6]}"
+                    if mp4_bytes:
+                        (_videos_dir() / f"{task_id}.mp4").write_bytes(mp4_bytes)
+                        _video_jobs[task_id] = {
+                            "task_id": task_id,
+                            "status": "succeeded",
+                            "mime": "video/mp4",
+                            "video_url": f"/api/models/video/file/{task_id}",
+                            "remote_url": remote_url or None,
+                            "ts": time.time(),
+                        }
+                        target["task_id"] = task_id
+                        target["url"] = f"/api/models/video/file/{task_id}"
+                        target["status"] = "done"
+                        target["error"] = ""
+                        succeeded = True
+                        break
+                    elif remote_url and remote_url.startswith("https://"):
+                        target["task_id"] = task_id
+                        target["url"] = remote_url
+                        target["status"] = "done"
+                        target["error"] = ""
+                        succeeded = True
+                        break
+                    last_err = "لم يتم استلام فيديو صالح"
+                except Exception as exc:
+                    last_err = str(exc)[:180]
+                    await asyncio.sleep(2.5)
+
+            if not succeeded:
+                target["status"] = "error"
+                target["error"] = last_err or "فشل توليد المشهد"
+            _save_labs_job(job)
+            await asyncio.sleep(0.8)
+    finally:
+        _labs_job_tasks.pop(job_id, None)
+
+
+def _ensure_labs_worker(job_id: str) -> None:
+    existing = _labs_job_tasks.get(job_id)
+    if existing and not existing.done():
+        return
+    t = asyncio.create_task(_run_labs_job_loop(job_id))
+    _labs_job_tasks[job_id] = t
+
+
+@app.post("/api/labs/jobs")
+async def labs_create_job(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Create a persistent background multi-scene video render job (up to 120 scenes = 10 min max)."""
+    _rate_limit("labs-job:" + _sha(_client_ip(request)), 10, 60)
+    raw_scenes = payload.get("scenes")
+    if not isinstance(raw_scenes, list) or not raw_scenes:
+        raise HTTPException(422, "Scenes list is required")
+    ratio = str(payload.get("ratio") or "16:9").strip()
+    if ratio not in {"auto", "1:1", "16:9", "9:16", "4:3", "3:4"}:
+        ratio = "16:9"
+    scenes: list[dict[str, Any]] = []
+    for i, s in enumerate(raw_scenes[:_LABS_MAX_SCENES]):
+        if not isinstance(s, dict):
+            continue
+        p = str(s.get("prompt") or "").strip()[:1200]
+        if not p:
+            continue
+        scenes.append({
+            "index": int(s.get("index") or (i + 1)),
+            "duration": 5,
+            "camera": str(s.get("camera") or "")[:80],
+            "caption": str(s.get("caption") or f"Scene {i + 1}")[:240],
+            "prompt": p,
+            "status": "done" if s.get("status") == "done" and s.get("url") else "pending",
+            "task_id": str(s.get("task_id") or "")[:64],
+            "url": str(s.get("url") or "")[:500],
+            "error": "",
+        })
+    if not scenes:
+        raise HTTPException(422, "No valid scenes provided")
+
+    job_id = f"ljob_{uuid.uuid4().hex[:14]}"
+    job: dict[str, Any] = {
+        "id": job_id,
+        "title": str(payload.get("title") or "Genisi Labs Film").strip()[:100],
+        "ratio": ratio,
+        "continuity_bible": str(payload.get("continuity_bible") or "")[:1000],
+        "state": "running",
+        "current_index": scenes[0]["index"],
+        "merge_status": "idle",
+        "merge_error": "",
+        "merged_url": None,
+        "created_ts": time.time(),
+        "updated_ts": time.time(),
+        "scenes": scenes,
+    }
+    _save_labs_job(job)
+    _ensure_labs_worker(job_id)
+    return {"ok": True, "job": _labs_job_summary(job, include_scenes=True)}
+
+
+@app.get("/api/labs/jobs")
+async def labs_list_jobs() -> dict[str, Any]:
+    ldir = _labs_dir()
+    items: list[dict[str, Any]] = []
+    for jf in sorted(ldir.glob("ljob_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:12]:
+        j = _load_labs_job(jf.stem)
+        if j:
+            items.append(_labs_job_summary(j, include_scenes=False))
+    return {"ok": True, "jobs": items, "ffmpeg_available": bool(_shutil.which("ffmpeg"))}
+
+
+@app.get("/api/labs/jobs/{job_id}")
+async def labs_get_job(job_id: str) -> dict[str, Any]:
+    job = _load_labs_job(job_id)
+    if not job:
+        raise HTTPException(404, "Labs job not found")
+    return {"ok": True, "job": _labs_job_summary(job, include_scenes=True)}
+
+
+@app.post("/api/labs/jobs/{job_id}/control")
+async def labs_control_job(job_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    job = _load_labs_job(job_id)
+    if not job:
+        raise HTTPException(404, "Labs job not found")
+    action = str(payload.get("action") or "").strip().lower()
+    if action == "pause":
+        job["state"] = "paused"
+        _save_labs_job(job)
+    elif action == "cancel":
+        job["state"] = "cancelled"
+        _save_labs_job(job)
+    elif action == "resume":
+        if job.get("state") in {"paused", "cancelled"}:
+            job["state"] = "running"
+            for s in job.get("scenes") or []:
+                if s.get("status") == "generating":
+                    s["status"] = "pending"
+            _save_labs_job(job)
+            _ensure_labs_worker(job_id)
+    elif action == "retry_failed":
+        for s in job.get("scenes") or []:
+            if s.get("status") == "error":
+                s["status"] = "pending"
+                s["error"] = ""
+        job["state"] = "running"
+        _save_labs_job(job)
+        _ensure_labs_worker(job_id)
+    else:
+        raise HTTPException(422, "Unknown action")
+    return {"ok": True, "job": _labs_job_summary(job, include_scenes=True)}
+
+
+@app.post("/api/labs/jobs/{job_id}/merge")
+async def labs_merge_job(job_id: str) -> dict[str, Any]:
+    job = _load_labs_job(job_id)
+    if not job:
+        raise HTTPException(404, "Labs job not found")
+    url = await _merge_labs_job_ffmpeg(job_id)
+    job = _load_labs_job(job_id) or job
+    return {"ok": bool(url), "merged_url": url, "job": _labs_job_summary(job, include_scenes=True)}
+
+
+def _iter_file_range(path: Path, start: int, length: int, chunk_size: int = 65536):
+    with path.open("rb") as fh:
+        fh.seek(start)
+        remaining = length
+        while remaining > 0:
+            data = fh.read(min(chunk_size, remaining))
+            if not data:
+                break
+            remaining -= len(data)
+            yield data
+
+
+@app.get("/api/labs/jobs/{job_id}/file")
+async def labs_job_merged_file(job_id: str, request: Request) -> Response:
+    jid = re.sub(r"[^A-Za-z0-9_-]", "", str(job_id or ""))[:64]
+    out_file = _labs_dir() / f"{jid}_merged.mp4"
+    if not out_file.is_file():
+        raise HTTPException(404, "Merged video not found")
+    total = out_file.stat().st_size
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=1800",
+        "Content-Disposition": f'attachment; filename="genisi-labs-{jid}.mp4"',
+    }
+    rng = request.headers.get("range")
+    if rng and rng.startswith("bytes="):
+        try:
+            start_s, end_s = rng[6:].split("-", 1)
+            start = int(start_s) if start_s else 0
+            end = int(end_s) if end_s else total - 1
+            start = max(0, min(start, total - 1))
+            end = max(start, min(end, total - 1))
+            length = end - start + 1
+            headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+            headers["Content-Length"] = str(length)
+            return StreamingResponse(_iter_file_range(out_file, start, length), status_code=206, media_type="video/mp4", headers=headers)
+        except Exception:
+            pass
+    headers["Content-Length"] = str(total)
+    return StreamingResponse(_iter_file_range(out_file, 0, total), status_code=200, media_type="video/mp4", headers=headers)
+
+
+# ---------------- Magic Prompt Enhancer + Full Health Diagnostics ----------------
+@app.post("/api/prompt/enhance")
+async def prompt_enhance(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Rewrite a rough user prompt into a clear, high-impact prompt using Genisi 5 Aether (Atlas fallback)."""
+    _rate_limit("prompt-enh:" + _sha(_client_ip(request)), 30, 60)
+    raw_prompt = str(payload.get("prompt") or "").strip()[:2000]
+    if not raw_prompt:
+        raise HTTPException(422, "Prompt is required")
+    llm_in = (
+        "You are an expert prompt engineer. Rewrite the user's message into a clearer, more specific, high-quality prompt "
+        "that keeps the exact same language and intent. Return ONLY the improved prompt text, with no quotes, labels, or explanation.\n\n"
+        f"User prompt:\n{raw_prompt}"
+    )
+    improved, engine = await _run_art_agent_llm(llm_in)
+    clean = (improved or "").strip().strip('"').strip("'")
+    if len(clean) < 5:
+        clean = raw_prompt
+    return {"ok": True, "prompt": clean[:2500], "engine": engine}
+
+
+@app.get("/api/health/full")
+async def health_full() -> dict[str, Any]:
+    """Extended system health report for Genisi deployment diagnostics."""
+    edge_ok = False
+    try:
+        import importlib.util
+        edge_ok = importlib.util.find_spec("edge_tts") is not None
+    except Exception:
+        edge_ok = False
+    vdir = _videos_dir()
+    ldir = _labs_dir()
+    saved_videos = len(list(vdir.glob("*.mp4"))) if vdir.exists() else 0
+    active_jobs = sum(1 for j in _labs_jobs_mem.values() if j.get("state") == "running")
+    return {
+        "ok": True,
+        "ffmpeg_available": bool(_shutil.which("ffmpeg")),
+        "edge_tts_available": edge_ok,
+        "saved_videos": saved_videos,
+        "active_labs_jobs": active_jobs,
+        "labs_job_files": len(list(ldir.glob("ljob_*.json"))) if ldir.exists() else 0,
+    }
