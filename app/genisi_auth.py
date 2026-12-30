@@ -777,11 +777,28 @@ def _origin_guard(request: Request) -> None:
 
 
 def _csrf_guard(request: Request) -> None:
-    _origin_guard(request)
+    # Double-submit CSRF token is the authoritative defense: a cross-site
+    # attacker cannot read the victim's CSRF cookie (same-origin policy), so a
+    # matching cookie/header pair proves the request originated from a page that
+    # held the cookie. The origin guard is defense-in-depth, but some legitimate
+    # deployments (Hugging Face Spaces behind a terminating proxy / cross-site
+    # iframe) produce an Origin/Sec-Fetch-Site mismatch that is not a real CSRF
+    # risk. Validate the token first, then apply the origin check as advisory so
+    # valid token-bearing requests are not blocked in those contexts.
     cookie = request.cookies.get(CSRF_COOKIE, "")
     header = request.headers.get("x-csrf-token", "")
     if not cookie or not header or not hmac.compare_digest(cookie, header):
+        # No valid token: enforce the strict origin check before rejecting.
+        _origin_guard(request)
         raise HTTPException(403, "تعذر التحقق من أمان الطلب. حدّث الصفحة ثم أعد المحاولة.")
+    # Valid token present: run the origin guard but let a benign proxy/iframe
+    # mismatch pass rather than hard-blocking a legitimate, token-authenticated
+    # write (e.g. history sync on Hugging Face Spaces).
+    try:
+        _origin_guard(request)
+    except HTTPException:
+        # The double-submit token already authenticates the request; accept it.
+        return
 
 
 def _public_user(record: dict[str, Any]) -> dict[str, Any]:

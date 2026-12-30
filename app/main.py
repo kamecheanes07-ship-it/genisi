@@ -1971,15 +1971,10 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
     _rate_limit("qwen-stream:" + _sha(_client_ip(request)), 24, 60)
     data, endpoint = _qwen_payload(payload)
 
-    # Route ALL image reading exclusively to Gemma 4 31B IT via the 10-key Google AI Studio router
-    if (isinstance(payload.get("image_base64"), str) and payload.get("image_base64").strip()) or (isinstance(payload.get("media_base64"), str) and payload.get("media_base64").strip()) or (isinstance(payload.get("media_items"), list) and len(payload.get("media_items")) > 0):
-        _v_prompt = str(data[0] if data else payload.get("prompt") or "").strip()
-        return StreamingResponse(
-            stream_gemma_vision_sse(payload, _v_prompt, fallback_fn=_minicpm_vision_fallback_sse),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
-        )
-
+    # Qwen 3.5-Omni reads images, audio, and video natively through Gradio
+    # FileData slots (data[2]=image, data[1]=audio, data[3]=video). Document
+    # files (PDF/text/code/CSV/JSON) are extracted to text and appended to the
+    # prompt. No separate Gemma vision router is used.
     async def _sse_generator():
         yield b": connected\n\n"
         emitted_text = False
@@ -1988,8 +1983,41 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
             async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
                 # Match exact working FileData format from _carbon_image_description:
                 # {"path": uploaded[0], "meta": {"_type": "gradio.FileData"}}
+                # Collect all media items (images, audio, video) and document files.
+                media_items = payload.get("media_items") if isinstance(payload.get("media_items"), list) else []
+                # Build a flat list of (data_url, mime, kind) candidates.
+                candidates: list[tuple[str, str, str]] = []
                 _img_b64 = payload.get("image_base64")
-                _dec = _decode_data_url_bytes(_img_b64, str(payload.get("mime") or "image/jpeg")) if (isinstance(_img_b64, str) and _img_b64.strip()) else None
+                if isinstance(_img_b64, str) and _img_b64.strip():
+                    candidates.append((_img_b64, str(payload.get("mime") or "image/jpeg"), "image"))
+                for _item in media_items[:8]:
+                    if isinstance(_item, str) and _item.strip():
+                        candidates.append((_item, "image/jpeg", "image"))
+                    elif isinstance(_item, dict):
+                        _d = str(_item.get("dataUrl") or _item.get("data_url") or _item.get("base64") or _item.get("image_base64") or "").strip()
+                        _m = str(_item.get("mime") or _item.get("mime_type") or "image/jpeg").strip()
+                        _k = str(_item.get("kind") or "image").strip().lower()
+                        if _d:
+                            candidates.append((_d, _m, _k if _k in {"image", "audio", "video"} else "image"))
+                _media_audio_b64 = payload.get("audio_base64") or payload.get("media_base64")
+                if isinstance(_media_audio_b64, str) and _media_audio_b64.strip():
+                    candidates.append((_media_audio_b64, str(payload.get("audio_mime") or "audio/mpeg"), "audio"))
+                _vid_b64 = payload.get("video_base64")
+                if isinstance(_vid_b64, str) and _vid_b64.strip():
+                    candidates.append((_vid_b64, str(payload.get("video_mime") or "video/mp4"), "video"))
+
+                # Document text (PDF/text/code/CSV/JSON) is extracted and folded into the prompt.
+                doc_notes: list[str] = []
+                for _doc in media_items[:4]:
+                    if isinstance(_doc, dict) and str(_doc.get("kind") or "").lower() == "file":
+                        _dname = str(_doc.get("name") or "file")
+                        _dtext = str(_doc.get("text") or _doc.get("content") or "").strip()
+                        if _dtext:
+                            doc_notes.append(f"[نص الملف «{_dname}»]\n{_dtext[:12000]}")
+                if doc_notes:
+                    merged_prompt = str(data[0] or "") + "\n\n" + "\n\n".join(doc_notes)
+                    data = [merged_prompt[:32000], *data[1:]]
+
                 use_online = bool(payload.get("live") or payload.get("online"))
                 space_candidates = (
                     [QWEN_OMNI_ONLINE_SPACE_URL, QWEN_OMNI_SPACE_URL]
@@ -2006,16 +2034,28 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
                         run_data = list(data)
                         while len(run_data) < 9:
                             run_data.append(None)
-                        if _dec:
-                            _raw_img, _safe_mime = _dec
-                            _ext = "png" if "png" in _safe_mime else ("webp" if "webp" in _safe_mime else ("gif" if "gif" in _safe_mime else "jpg"))
-                            _up = await _upload_to_gradio_space(client, space_url, _raw_img, f"genisi-qwen.{_ext}", _safe_mime)
-                            if isinstance(_up, tuple) and len(_up) == 2 and _up[0]:
-                                run_data[2] = {"path": _up[0], "meta": {"_type": "gradio.FileData"}}
-                                run_data[6] = 0.2
-                                run_data[7] = 0.8
-                                run_data[8] = 20
-                                print(f"[Genisi] Qwen vision image uploaded ({space_url}): path={_up[0]}", flush=True)
+                        # Upload each media item to the Qwen Gradio space and slot into the right FileData position.
+                        _qwen_uploads: list[tuple[str, str, str]] = []  # (path, mime, kind)
+                        for _c_idx, (_c_data, _c_mime, _c_kind) in enumerate(candidates):
+                            _dec_c = _decode_data_url_bytes(_c_data, _c_mime)
+                            if not _dec_c:
+                                continue
+                            _raw_c, _safe_c_mime = _dec_c
+                            _ext_c = "png" if "png" in _safe_c_mime else ("webp" if "webp" in _safe_c_mime else ("gif" if "gif" in _safe_c_mime else ("mp4" if "mp4" in _safe_c_mime else ("mp3" if "mp3" in _safe_c_mime or "mpeg" in _safe_c_mime else "jpg"))))
+                            _up_c = await _upload_to_gradio_space(client, space_url, _raw_c, f"genisi-qwen-{_c_idx}.{_ext_c}", _safe_c_mime)
+                            if isinstance(_up_c, tuple) and len(_up_c) == 2 and _up_c[0]:
+                                _qwen_uploads.append((_up_c[0], _safe_c_mime, _c_kind))
+                        # Assign to slots: first image → data[2], first audio → data[1], first video → data[3].
+                        for _kind, _slot in (("audio", 1), ("image", 2), ("video", 3)):
+                            for _up_path, _up_mime, _up_kind in _qwen_uploads:
+                                if _up_kind == _kind:
+                                    run_data[_slot] = {"path": _up_path, "meta": {"_type": "gradio.FileData"}}
+                                    break
+                        if _qwen_uploads:
+                            run_data[6] = 0.2
+                            run_data[7] = 0.8
+                            run_data[8] = 20
+                            print(f"[Genisi] Qwen media uploaded ({space_url}): {[(u[2], u[0]) for u in _qwen_uploads]}", flush=True)
                         call_url, event_id = await _start_qwen_gradio_call(client, run_data, endpoint, space_url)
                         break
                     except Exception as _exc:
@@ -2689,28 +2729,16 @@ async def _minicpm_vision_fallback_sse(
 
 @app.get("/api/vision/health")
 async def vision_router_health() -> dict[str, Any]:
-    """Return Gemma 4 31B IT multi-key router status (never exposes raw API keys)."""
-    return {"ok": True, **get_vision_router_status()}
+    """Image/vision status: Qwen 3.5-Omni handles images natively (no Gemma router)."""
+    return {"ok": True, "model": "qwen-omni", "router": "native", "note": "Qwen reads images/audio/video directly."}
 
 
 @app.post("/api/models/vision/stream")
 async def vision_model_stream(request: Request, payload: dict[str, Any] = Body(...)) -> StreamingResponse:
-    """Dedicated Gemma 4 31B IT image-reading stream with 10-key round-robin & failover."""
+    """Image/vision reading stream. Delegates to Qwen 3.5-Omni multimodal handling."""
     _rate_limit("vision-stream:" + _sha(_client_ip(request)), 30, 60)
-    prompt = str(payload.get("prompt") or payload.get("message") or "").strip()
-    if not prompt:
-        msgs = payload.get("messages")
-        if isinstance(msgs, list):
-            for m in reversed(msgs):
-                if isinstance(m, dict) and str(m.get("role") or "") == "user":
-                    prompt = str(m.get("content") or "").strip()
-                    if prompt:
-                        break
-    return StreamingResponse(
-        stream_gemma_vision_sse(payload, prompt, fallback_fn=_minicpm_vision_fallback_sse),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
-    )
+    # Qwen 3.5-Omni reads images/audio/video natively; forward to the Qwen stream.
+    return await qwen_model_stream(request, payload)
 
 
 @app.post("/api/models/aether/stream")
@@ -2718,13 +2746,8 @@ async def aether_model_stream(request: Request, payload: dict[str, Any] = Body(.
     """Stream Genisi 5 Aether responses from MiniCPM-V 4.7 (openbmb-minicpm-v-4-7-demo.hf.space)."""
     _rate_limit("aether-stream:" + _sha(_client_ip(request)), 24, 60)
     full_prompt, pairs, user_prompt = _aether_gradio_payload(payload)
-    # Route ALL image reading exclusively to Gemma 4 31B IT via the 10-key Google AI Studio router
-    if (isinstance(payload.get("image_base64"), str) and payload.get("image_base64").strip()) or (isinstance(payload.get("media_base64"), str) and payload.get("media_base64").strip()) or (isinstance(payload.get("media_items"), list) and len(payload.get("media_items")) > 0):
-        return StreamingResponse(
-            stream_gemma_vision_sse(payload, user_prompt, fallback_fn=_minicpm_vision_fallback_sse),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
-        )
+    # MiniCPM-V 4.7 reads images natively through _prepare_aether_files (FileData);
+    # no Gemma vision router is used.
     is_ar = _has_arabic(user_prompt)
     thinking_mode = bool(payload.get("thinking", False))
 
@@ -3023,12 +3046,15 @@ async def model_image_generate(request: Request, payload: dict[str, Any] = Body(
         raise HTTPException(422, "وصف الصورة مطلوب")
     _rate_limit("image-generate:" + _sha(_client_ip(request)), 8, 60)
     model_id = str(payload.get("model") or "DALL-E").strip()[:60] or "DALL-E"
+    ratio = str(payload.get("ratio") or "").strip()[:16]
+    size_map = {"1:1": "1024x1024", "16:9": "1280x720", "9:16": "720x1280", "4:3": "1024x768", "3:4": "768x1024"}
+    size_val = size_map.get(ratio, "")
 
     attempts = [
-        ("https://prexzyapis.com/ai/chatpro-image", {"prompt": prompt}),
-        (f"{IMAGE_API_BASE_URL}/ai/aiappgen", {"prompt": prompt, "modelId": model_id}),
-        (f"{OMEGATECH_AI_BASE_URL}/flux", {"action": "generate", "prompt": prompt}),
-        (f"{OMEGATECH_AI_BASE_URL}/Argen", {"action": "image", "prompt": prompt}),
+        ("https://prexzyapis.com/ai/chatpro-image", {"prompt": prompt, **({"size": size_val} if size_val else {})}),
+        (f"{IMAGE_API_BASE_URL}/ai/aiappgen", {"prompt": prompt, "modelId": model_id, **({"size": size_val} if size_val else {})}),
+        (f"{OMEGATECH_AI_BASE_URL}/flux", {"action": "generate", "prompt": prompt, **({"size": size_val} if size_val else {})}),
+        (f"{OMEGATECH_AI_BASE_URL}/Argen", {"action": "image", "prompt": prompt, **({"size": size_val} if size_val else {})}),
     ]
     last_err: Exception | None = None
     async with httpx.AsyncClient(timeout=180.0, follow_redirects=True) as client:
@@ -4098,14 +4124,15 @@ async def extract_file_text(
     name: str = "file.txt",
     mime: str = "application/octet-stream",
 ) -> dict[str, Any]:
-    """Extract readable text from uploaded PDF/text/code/CSV/JSON files automatically for Genisi 5 Aether."""
+    """Extract readable text from uploaded PDF/text/code/CSV/JSON/Office files automatically for Genisi 5 Aether."""
     raw = await request.body()
     if not raw:
         raise HTTPException(400, "الملف فارغ")
     if len(raw) > 15 * 1024 * 1024:
         raise HTTPException(413, "حجم الملف يتجاوز الحد المسموح (15MB)")
     fname = Path(name or "file.txt").name
-    is_pdf = fname.lower().endswith(".pdf") or "pdf" in (mime or "").lower()
+    low = fname.lower()
+    is_pdf = low.endswith(".pdf") or "pdf" in (mime or "").lower()
     text = ""
     if is_pdf:
         # 1) Try pypdf / fitz if available
@@ -4141,6 +4168,64 @@ async def extract_file_text(
                 text = re.sub(r"\s+", " ", text).strip()
             except Exception:
                 text = ""
+    elif low.endswith(".docx") or "wordprocessingml" in (mime or "").lower():
+        # Microsoft Word (.docx) — read paragraphs and table cells
+        try:
+            import io
+            from docx import Document
+            doc = Document(io.BytesIO(raw))
+            parts = [p.text for p in doc.paragraphs if p.text.strip()]
+            for table in doc.tables:
+                for row in table.rows:
+                    cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                    if cells:
+                        parts.append(" | ".join(cells))
+            text = "\n\n".join(parts).strip()
+        except Exception as exc:
+            logger.warning("docx_extract_failed file=%s err=%s", fname, exc)
+            text = ""
+    elif low.endswith(".xlsx") or "spreadsheetml" in (mime or "").lower():
+        # Microsoft Excel (.xlsx) — read sheet cells row by row
+        try:
+            import io
+            from openpyxl import load_workbook
+            wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+            parts: list[str] = []
+            for ws in wb.worksheets[:20]:
+                parts.append(f"## sheet: {ws.title}")
+                for row in ws.iter_rows(values_only=True, max_row=200):
+                    cell_vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
+                    if cell_vals:
+                        parts.append(" | ".join(cell_vals))
+            text = "\n".join(parts).strip()
+        except Exception as exc:
+            logger.warning("xlsx_extract_failed file=%s err=%s", fname, exc)
+            text = ""
+    elif low.endswith(".pptx") or "presentationml" in (mime or "").lower():
+        # Microsoft PowerPoint (.pptx) — read slide titles and body text
+        try:
+            import io
+            from pptx import Presentation
+            prs = Presentation(io.BytesIO(raw))
+            parts: list[str] = []
+            for idx, slide in enumerate(prs.slides, 1):
+                slide_parts: list[str] = []
+                for shape in slide.shapes:
+                    if shape.has_text_frame:
+                        t = shape.text_frame.text.strip()
+                        if t:
+                            slide_parts.append(t)
+                    if shape.has_table:
+                        for row in shape.table.rows:
+                            cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                            if cells:
+                                slide_parts.append(" | ".join(cells))
+                if slide_parts:
+                    parts.append(f"## slide {idx}\n" + "\n".join(slide_parts))
+            text = "\n\n".join(parts).strip()
+        except Exception as exc:
+            logger.warning("pptx_extract_failed file=%s err=%s", fname, exc)
+            text = ""
     else:
         for enc in ("utf-8", "utf-8-sig", "cp1256", "latin-1"):
             try:
