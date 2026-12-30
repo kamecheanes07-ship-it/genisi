@@ -5,6 +5,10 @@ const nextConfig = {
   images: { unoptimized: true },
   agentRules: false,
   experimental: { agentUpgrade: false },
+  // Allow the sandbox live-preview host to reach dev resources (HMR etc.)
+  allowedDevOrigins: [
+    '3000-iaxbupdfb22ccuk2w1fbx.e2b.app',
+  ],
 };
 
 if (process.env.NODE_ENV === 'development') {
