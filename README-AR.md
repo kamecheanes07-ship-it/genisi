@@ -4,7 +4,7 @@
 >
 > تُبنى Next.js كـ static export داخل `web/build` لتُعرض من FastAPI على **النطاق نفسه**؛ لا نحتاج خادماً ثانياً أو CORS بين الواجهة والـAPI. هذا يحافظ على مسارات Cookies وCSRF الحالية ويقلل سطح النشر.
 
-يمكن استضافة هذه النسخة **خارج Hugging Face Spaces**. يمكن تشغيلها على أي استضافة تدعم Docker أو Python/ASGI (مثل Render أو Railway أو VPS أو أي مزود حاويات). تظل خدمات Hugging Face متصلة بها من جهة الخادم: تُحفظ الحسابات والذاكرة والمحادثات في Dataset الخاصة `AnesKAM/Genisi-users`، ويستخدم نموذج اللغة مساحة `Qwen/Qwen3.5-Omni-Offline-Demo`.
+يمكن استضافة هذه النسخة **خارج Hugging Face Spaces**. يمكن تشغيلها على أي استضافة تدعم Docker أو Python/ASGI (مثل Render أو Railway أو VPS أو أي مزود حاويات). تظل خدمات Hugging Face متصلة بها من جهة الخادم: تُحفظ الحسابات والذاكرة والمحادثات في Dataset الخاصة `AnesNT2026/Genisi-users`، ويستخدم نموذج اللغة مساحة `Qwen/Qwen3.5-Omni-Offline-Demo`.
 
 > GitHub هو مكان لحفظ الكود وإدارة الإصدارات، وليس بحد ذاته خادم FastAPI. GitHub Pages لا يشغّل هذا التطبيق الكامل ولا يحمي أسرار Hugging Face. استخدم GitHub للمستودع، ثم اربطه بخدمة استضافة Backend تدعم Docker. الواجهة والـAPI في هذه الحزمة يعملان من نفس الخادم/النطاق لتبقى Cookies وCSRF آمنة.
 
@@ -34,7 +34,7 @@ Browser
   ▼
 Genisi FastAPI + Next.js App Router export + Node.js workspace (Docker)
   ├── Hugging Face Hub Dataset API
-  │     └── AnesKAM/Genisi-users (private, encrypted records)
+  │     └── AnesNT2026/Genisi-users (private, encrypted records)
   ├── Qwen/Qwen3.5-Omni-Offline-Demo (Atlas)
   └── Ornith Hugging Face Space (Carbon; Qwen image description)
 ```
@@ -65,7 +65,7 @@ static/
 
 ## أسرار Hugging Face — لا تعتمد على Spaces
 
-أنشئ Fine-grained token جديدًا من Hugging Face، بصلاحية الكتابة إلى Dataset `AnesKAM/Genisi-users` فقط. خزّنه في صفحة Environment/Secrets لدى مزود الاستضافة باسم `HF_TOKEN`.
+أنشئ Fine-grained token جديدًا من Hugging Face، بصلاحية الكتابة إلى Dataset `AnesNT2026/Genisi-users` فقط. خزّنه في صفحة Environment/Secrets لدى مزود الاستضافة باسم `HF_TOKEN`.
 
 **لا تضع الرمز في HTML أو JavaScript أو GitHub repository أو أي ملف `.env` ترفعه إلى Git.** ملف `.env.example` يوضح أسماء المتغيرات فقط ولا يحتوي أسرارًا.
 
@@ -80,7 +80,7 @@ static/
 | `HF_TOKEN` | Fine-grained token خادمي بصلاحية الكتابة على Dataset الخاصة |
 | `SESSION_SECRET` | سر عشوائي ثابت لا يقل عن 32 حرفًا |
 | `WORKSPACE_HASH_SECRET` | سر عشوائي مستقل وثابت لمساحات المشاريع |
-| `GENISI_DATASET_ID` | `AnesKAM/Genisi-users` |
+| `GENISI_DATASET_ID` | `AnesNT2026/Genisi-users` |
 | `ENVIRONMENT` | `production` |
 | `COOKIE_SECURE` | `1` عند استخدام HTTPS (موصى به دائمًا في الإنتاج) |
 | `COOKIE_SAMESITE` | `none` عند تشغيل Space داخل إطار Hugging Face؛ يتطلب `COOKIE_SECURE=1` |
