@@ -5,7 +5,7 @@ Mount in the existing FastAPI app:
     app.include_router(genisi_auth_router)
 
 Required server-side environment secrets: HF_TOKEN (dataset write access), SESSION_SECRET (>=32 chars).
-Optional environment variable: GENISI_DATASET_ID=AnesKAM/Genisi-users.
+Optional environment variable: GENISI_DATASET_ID=AnesNT2026/Genisi-users.
 Hugging Face is the data service; the FastAPI app can run on any Docker/Python host.
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field
 
 router = APIRouter()
-DATASET_ID = os.getenv("GENISI_DATASET_ID", os.getenv("HF_USERS_DATASET", "AnesKAM/Genisi-users")).strip()
+DATASET_ID = os.getenv("GENISI_DATASET_ID", os.getenv("HF_USERS_DATASET", "AnesNT2026/Genisi-users")).strip()
 SESSION_COOKIE = "genisi_session"
 CSRF_COOKIE = "genisi_csrf"
 SESSION_TTL = 14 * 24 * 60 * 60
@@ -204,10 +204,19 @@ class HubStore:
         with _store_lock:
             if self.ready:
                 return
-            self.api.create_repo(repo_id=DATASET_ID, repo_type="dataset", private=True, exist_ok=True)
-            info = self.api.repo_info(repo_id=DATASET_ID, repo_type="dataset")
+            try:
+                info = self.api.repo_info(repo_id=DATASET_ID, repo_type="dataset")
+            except HfHubHTTPError as exc:
+                if getattr(getattr(exc, "response", None), "status_code", None) == 404:
+                    self.api.create_repo(repo_id=DATASET_ID, repo_type="dataset", private=True, exist_ok=True)
+                    info = self.api.repo_info(repo_id=DATASET_ID, repo_type="dataset")
+                else:
+                    raise
             if not bool(getattr(info, "private", False)):
-                self.api.update_repo_settings(repo_id=DATASET_ID, repo_type="dataset", private=True)
+                try:
+                    self.api.update_repo_settings(repo_id=DATASET_ID, repo_type="dataset", private=True)
+                except Exception:
+                    pass
             self.ready = True
 
     def read_json(self, path: str) -> dict[str, Any] | None:

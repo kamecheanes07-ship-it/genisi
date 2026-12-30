@@ -25,6 +25,10 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 from xml.etree import ElementTree
 
 import httpx
+from app.vision_router import (
+    get_vision_router_status,
+    stream_gemma_vision_sse,
+)
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
@@ -163,7 +167,7 @@ async def _periodic_media_cleanup_loop() -> None:
 
 
 # ── Genisi 5 Aether (MiniCPM5-15B-A2.5B Hugging Face Space) ──
-AETHER_SPACE_URL = os.getenv("AETHER_SPACE_URL", "https://openbmb-minicpm5-15b-a2-5b-demo.hf.space").rstrip("/")
+AETHER_SPACE_URL = os.getenv("AETHER_SPACE_URL", MINICPM_VISION_SPACE_URL).rstrip("/")
 
 @app.on_event("startup")
 async def startup() -> None:
@@ -179,7 +183,10 @@ async def startup() -> None:
     sess_secret = os.getenv("SESSION_SECRET", SESSION_SECRET)
     if env_mode == "production" and (len(sess_secret) < 32 or sess_secret == "INSECURE-LOCAL-ONLY-CHANGE-ME"):
         raise RuntimeError("Set SESSION_SECRET to a stable random value of at least 32 characters in your hosting provider environment/secrets.")
-    await asyncio.to_thread(initialize_genisi_auth)
+    try:
+        await asyncio.to_thread(initialize_genisi_auth)
+    except Exception as _auth_exc:
+        print(f"[GENISI WARN] HF Dataset auth init skipped at startup: {_auth_exc}", flush=True)
     if _cleanup_task is None or _cleanup_task.done():
         _cleanup_task = asyncio.create_task(_periodic_media_cleanup_loop())
     global _scheduler_task
@@ -193,6 +200,7 @@ async def startup() -> None:
         f"version={WINDOWS12_PROMPT_VERSION} chars={prompt_info['chars']} "
         f"sha256={prompt_info['sha256']}"
     )
+    # Labs module removed for a future update.
 
 
 @app.on_event("shutdown")
@@ -202,6 +210,9 @@ async def shutdown() -> None:
         _cleanup_task.cancel()
     if _scheduler_task and not _scheduler_task.done():
         _scheduler_task.cancel()
+    for _t in list(_labs_job_tasks.values()):
+        if _t and not _t.done():
+            _t.cancel()
 
 
 @app.get("/classic", response_class=HTMLResponse)
@@ -223,10 +234,23 @@ def next_asset(asset_path: str) -> FileResponse:
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> FileResponse:
-    # Next.js serves a full-viewport wrapper for the preserved original UI at /classic.
-    next_entry = Path(__file__).resolve().parent.parent / "web" / "build" / "index.html"
-    entry = next_entry if next_entry.is_file() else Path("static/index.html")
+    # Serve the new single-file Genisi UI (static/index.html) directly at root.
+    entry = Path(__file__).resolve().parent.parent / "static" / "index.html"
     return FileResponse(entry, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/manifest.json")
+def manifest_json() -> FileResponse:
+    entry = Path(__file__).resolve().parent.parent / "static" / "manifest.json"
+    return FileResponse(entry, media_type="application/manifest+json", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/next", response_class=HTMLResponse)
+def next_index() -> FileResponse:
+    next_entry = Path(__file__).resolve().parent.parent / "web" / "build" / "index.html"
+    if not next_entry.is_file():
+        raise HTTPException(404, "Next.js build not present")
+    return FileResponse(next_entry, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/api/health")
@@ -239,7 +263,7 @@ def health() -> dict[str, Any]:
         "sandbox_mode": "local",
         "sandbox_note": "Local workspace runner; not a per-user Docker container.",
         "hosting_mode": "self-hosted-backend",
-        "huggingface_dataset": os.getenv("GENISI_DATASET_ID", "AnesKAM/Genisi-users"),
+        "huggingface_dataset": os.getenv("GENISI_DATASET_ID", "AnesNT2026/Genisi-users"),
         "media_ttl_days": MEDIA_TTL_DAYS,
         "qwen_omni_space": QWEN_OMNI_SPACE_URL,
         "voxcpm_space": VOXCPM_SPACE_URL,
@@ -1762,8 +1786,7 @@ def _extract_minicpm_text(parsed: Any) -> str:
         txt = re.sub(r"([\u064B-\u065F])\1+", r"\1", txt)
         txt = re.sub(r"(?<![\u0621-\u064A])[\u064B-\u065F]+", "", txt)
         # Remove unexpected CJK characters when reply is primarily Arabic
-        if re.search(r"[\u0600-\u06FF]", txt):
-            txt = re.sub(r"[\u4E00-\u9FFF]+", "", txt)
+        txt = _strip_stray_cjk(txt)
         txt = re.sub(r"^[ \t]*\|[ \t]*\n([ \t]*\[[^\]]+\]\([^)]+\))[ \t]*\n[ \t]*\|[ \t]*$", r"\1", txt, flags=re.M)
         txt = re.sub(r"[ \t]{2,}", " ", txt)
         return txt
@@ -1796,7 +1819,8 @@ async def _stream_minicpm_as_atlas(client: httpx.AsyncClient, data: list[Any]):
                         if event == "error":
                             logger.warning("minicpm_sse_error model=%s raw=%s", candidate_model, (raw_data or "")[:400])
                             print(f"[Genisi] minicpm_sse_error ({candidate_model}): {(raw_data or '')[:400]}", flush=True)
-                            raise ModelUpstreamError("stream")
+                            print(f"model_gateway_detail model=Aether({candidate_model}) reason=stream_ended_without_complete latest_len={len(latest)}", flush=True)
+                        raise ModelUpstreamError("stream")
                         if event not in {"generating", "complete"}:
                             continue
                         extracted = ""
@@ -1833,8 +1857,87 @@ async def _stream_minicpm_as_atlas(client: httpx.AsyncClient, data: list[Any]):
     raise ModelUpstreamError("stream")
 
 
-def _qwen_payload(payload: dict[str, Any]) -> tuple[list[Any], str]:
+
+
+def _normalize_chat_to_gradio_data(payload: dict[str, Any], default_system: str = "") -> list[Any]:
+    """Accept either legacy Gradio `data` (9 items) or modern `{prompt, message, messages}` JSON."""
     data = payload.get("data")
+    if isinstance(data, list) and len(data) >= 1:
+        padded = list(data)
+        while len(padded) < 9:
+            padded.append(None)
+        if not isinstance(padded[4], list):
+            padded[4] = []
+        if not isinstance(padded[5], str):
+            padded[5] = default_system
+        if isinstance(padded[6], bool) or not isinstance(padded[6], (int, float)):
+            padded[6] = 0.7
+        if isinstance(padded[7], bool) or not isinstance(padded[7], (int, float)):
+            padded[7] = 0.9
+        if isinstance(padded[8], bool) or not isinstance(padded[8], (int, float)):
+            padded[8] = 40
+        return padded[:9]
+
+    messages = payload.get("messages")
+    history: list[dict[str, str]] = []
+    system_parts: list[str] = []
+    _top_sys = str(payload.get("system") or payload.get("system_prompt") or "").strip()
+    if _top_sys:
+        system_parts.append(_top_sys)
+    prompt = str(payload.get("prompt") or payload.get("message") or "").strip()
+
+    if isinstance(messages, list):
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            role = str(msg.get("role") or "").strip().lower()
+            raw_c = msg.get("content")
+            if isinstance(raw_c, list):
+                content = " ".join(str(p.get("text", "")) for p in raw_c if isinstance(p, dict)).strip()
+            else:
+                content = str(raw_c or "").strip()
+            if not content:
+                continue
+            if role == "system":
+                system_parts.append(content)
+            elif role in ("user", "assistant"):
+                history.append({"role": role, "content": content[:12000]})
+
+    if history and history[-1]["role"] == "user":
+        last_u = history[-1]["content"]
+        if not prompt or (len(last_u) > len(prompt) and prompt in last_u):
+            prompt = last_u
+        if history[-1]["content"] == prompt:
+            history = history[:-1]
+
+    if len(history) > 20:
+        history = history[-20:]
+
+    sys_text = "\n\n".join(p for p in [*system_parts, default_system.strip()] if p).strip()
+    if payload.get("plan"):
+        sys_text = (sys_text + "\n\nProvide a clear, structured step-by-step plan before the detailed answer.").strip()
+
+    temp = payload.get("temperature", 0.7)
+    top_p = payload.get("top_p", 0.9)
+    top_k = payload.get("top_k", 40)
+    try:
+        temp = float(temp)
+    except Exception:
+        temp = 0.7
+    try:
+        top_p = float(top_p)
+    except Exception:
+        top_p = 0.9
+    try:
+        top_k = int(top_k)
+    except Exception:
+        top_k = 40
+
+    return [prompt[:32000], None, None, None, history, sys_text[:65000], temp, top_p, top_k]
+
+
+def _qwen_payload(payload: dict[str, Any]) -> tuple[list[Any], str]:
+    data = _normalize_chat_to_gradio_data(payload, "You are Genisi, a brilliant, methodical, warm, and naturally witty large AI model developed by AnesNT (a pioneering Algerian tech & AI project founded by Anes Kameche, a 15-year-old developer born in Batna, Algeria). Reply in the user's language. Never say robotic phrases like As an AI, As Genisi, بصفتي جينيسي, or بصفتي نموذج ذكاء اصطناعي. Jump straight into a sharp, engaging answer.")
     if not isinstance(data, list) or len(data) != 9:
         raise HTTPException(422, "الحقل data يجب أن يحتوي على 9 عناصر")
     if not isinstance(data[0], str) or len(data[0]) > 32000:
@@ -1868,26 +1971,57 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
     _rate_limit("qwen-stream:" + _sha(_client_ip(request)), 24, 60)
     data, endpoint = _qwen_payload(payload)
 
+    # Route ALL image reading exclusively to Gemma 4 31B IT via the 10-key Google AI Studio router
+    if (isinstance(payload.get("image_base64"), str) and payload.get("image_base64").strip()) or (isinstance(payload.get("media_base64"), str) and payload.get("media_base64").strip()) or (isinstance(payload.get("media_items"), list) and len(payload.get("media_items")) > 0):
+        _v_prompt = str(data[0] if data else payload.get("prompt") or "").strip()
+        return StreamingResponse(
+            stream_gemma_vision_sse(payload, _v_prompt, fallback_fn=_minicpm_vision_fallback_sse),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
+        )
+
     async def _sse_generator():
         yield b": connected\n\n"
         emitted_text = False
         latest_data = ""
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
-                if _has_vision_attachment(data) and not (isinstance(data[1], dict) and data[1].get("path")):
-                    async for frame in _stream_minicpm_as_atlas(client, data):
-                        yield frame
-                    return
+                # Match exact working FileData format from _carbon_image_description:
+                # {"path": uploaded[0], "meta": {"_type": "gradio.FileData"}}
+                _img_b64 = payload.get("image_base64")
+                _dec = _decode_data_url_bytes(_img_b64, str(payload.get("mime") or "image/jpeg")) if (isinstance(_img_b64, str) and _img_b64.strip()) else None
                 use_online = bool(payload.get("live") or payload.get("online"))
-                space_url = QWEN_OMNI_ONLINE_SPACE_URL if use_online else QWEN_OMNI_SPACE_URL
-                call_url, event_id = None, None
-                try:
-                    call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
-                except Exception as _exc:
-                    if use_online:
-                        space_url = QWEN_OMNI_SPACE_URL
-                        call_url, event_id = await _start_qwen_gradio_call(client, data, endpoint, space_url)
-                    else:
+                space_candidates = (
+                    [QWEN_OMNI_ONLINE_SPACE_URL, QWEN_OMNI_SPACE_URL]
+                    if use_online
+                    else [QWEN_OMNI_SPACE_URL, QWEN_OMNI_ONLINE_SPACE_URL]
+                )
+                # Deduplicate while preserving order
+                seen_sp: set[str] = set()
+                space_candidates = [s for s in space_candidates if s and not (s in seen_sp or seen_sp.add(s))]
+
+                last_q_exc: Exception | None = None
+                for sp_idx, space_url in enumerate(space_candidates):
+                    try:
+                        run_data = list(data)
+                        while len(run_data) < 9:
+                            run_data.append(None)
+                        if _dec:
+                            _raw_img, _safe_mime = _dec
+                            _ext = "png" if "png" in _safe_mime else ("webp" if "webp" in _safe_mime else ("gif" if "gif" in _safe_mime else "jpg"))
+                            _up = await _upload_to_gradio_space(client, space_url, _raw_img, f"genisi-qwen.{_ext}", _safe_mime)
+                            if isinstance(_up, tuple) and len(_up) == 2 and _up[0]:
+                                run_data[2] = {"path": _up[0], "meta": {"_type": "gradio.FileData"}}
+                                run_data[6] = 0.2
+                                run_data[7] = 0.8
+                                run_data[8] = 20
+                                print(f"[Genisi] Qwen vision image uploaded ({space_url}): path={_up[0]}", flush=True)
+                        call_url, event_id = await _start_qwen_gradio_call(client, run_data, endpoint, space_url)
+                        break
+                    except Exception as _exc:
+                        last_q_exc = _exc
+                        if sp_idx + 1 < len(space_candidates):
+                            continue
                         raise _exc
                 async with client.stream(
                     "GET", f"{call_url}/{event_id}",
@@ -1928,6 +2062,41 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
             raise
         except Exception as exc:
             _log_model_error("Atlas", exc)
+            # Automatic failover: Genisi 5 Aether takes over with automatic thinking/retry
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as fb_client:
+                    full_prompt, pairs, _ = _aether_gradio_payload(payload)
+                    fb_prompt = (
+                        "Think step by step carefully before answering. "
+                        "(Auto-failover from Genisi 4 Atlas to Genisi 5 Aether)\n\n"
+                        + full_prompt
+                    )
+                    call_url, event_id = await _start_aether_gradio_call(fb_client, fb_prompt, pairs, is_arabic=_has_arabic(fb_prompt))
+                    async with fb_client.stream(
+                        "GET", f"{call_url}/{event_id}",
+                        headers=_hf_space_headers(AETHER_SPACE_URL, accept="text/event-stream"), timeout=180.0,
+                    ) as fb_upstream:
+                        if fb_upstream.status_code < 400:
+                            async with aclosing(_qwen_sse_events(fb_upstream)) as fb_events:
+                                fb_emitted = False
+                                fb_latest = ""
+                                async for fb_item in fb_events:
+                                    if fb_item is None:
+                                        yield b": keepalive\n\n"
+                                        continue
+                                    fb_ev, fb_raw, fb_block = fb_item
+                                    if fb_ev in {"generating", "complete"} and fb_raw and fb_raw != "null":
+                                        fb_txt = _extract_aether_text(fb_raw, force_arabic=_has_arabic(fb_prompt))
+                                        if fb_txt:
+                                            fb_emitted = True
+                                            fb_latest = json.dumps([[{"role": "assistant", "content": fb_txt}]], ensure_ascii=False)
+                                    if fb_ev == "generating" and fb_emitted:
+                                        yield f"event: generating\ndata: {fb_latest}\n\n".encode("utf-8")
+                                    elif fb_ev == "complete" and fb_emitted:
+                                        yield f"event: complete\ndata: {fb_latest}\n\n".encode("utf-8")
+                                        return
+            except Exception as fb_exc:
+                _log_model_error("Aether-Failover", fb_exc)
             message = _model_error_message("Atlas", exc)
             yield f"event: error\ndata: {json.dumps({'message': message}, ensure_ascii=False)}\n\n".encode("utf-8")
 
@@ -1973,6 +2142,7 @@ async def qwen_model_once(request: Request, payload: dict[str, Any] = Body(...))
                             continue
                         event, raw_data, _ = item
                         if event == "error":
+                            print(f"model_gateway_detail model=Aether(once) event=error data={str(raw_data)[:500]}", flush=True)
                             raise ModelUpstreamError("stream")
                         if event not in {"generating", "complete"}:
                             continue
@@ -2096,48 +2266,291 @@ async def _carbon_image_description(client: httpx.AsyncClient, image: str, quest
 
 
 
-def _aether_gradio_payload(payload: dict[str, Any]) -> tuple[str, list[list[str]], str]:
-    data = payload.get("data")
-    if not isinstance(data, list):
-        raise HTTPException(status_code=400, detail="Invalid Aether payload.")
-    prompt = str(data[0] or "") if len(data) > 0 and data[0] is not None else ""
-    history = data[4] if len(data) > 4 and isinstance(data[4], list) else []
-    system = str(data[5] or "") if len(data) > 5 and data[5] is not None else ""
-    if not prompt.strip():
-        raise HTTPException(status_code=400, detail="Empty prompt.")
-    pairs: list[list[str]] = []
+_ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
+_CJK_NOISE_RE = re.compile(
+    r"[\u3040-\u309F"   # Hiragana
+    r"\u30A0-\u30FF"    # Katakana
+    r"\uFF65-\uFF9F"    # Halfwidth Katakana
+    r"\u3400-\u4DBF"    # CJK Ext A
+    r"\u4E00-\u9FFF"    # CJK Unified Ideographs
+    r"\uAC00-\uD7AF"    # Hangul Syllables
+    r"\u3000-\u303F"    # CJK Symbols & Punctuation
+    r"\uFF01-\uFF60]+"  # Fullwidth ASCII/Punctuation
+)
+_CODE_MATH_SHIELD_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$)")
+
+
+def _has_arabic(text: str) -> bool:
+    return bool(text and _ARABIC_RE.search(text))
+
+
+def _strip_stray_cjk(text: str, force_arabic: bool = False) -> str:
+    """Strip leaked Japanese/Chinese/Korean tokens from Arabic replies while preserving code & math."""
+    if not text:
+        return text
+    if not force_arabic and not _has_arabic(text):
+        return text
+
+    shields: list[str] = []
+
+    def _shield(m: re.Match[str]) -> str:
+        idx = len(shields)
+        shields.append(m.group(0))
+        return f"\x00SHIELD_{idx}\x00"
+
+    cleaned = _CODE_MATH_SHIELD_RE.sub(_shield, text)
+    # Normalize common leaked CJK brand names first
+    for cjk_src, ar_dst in (("微软", "مايكروسوفت"), ("谷歌", "جوجل"), ("苹果", "أبل"), ("英伟达", "إنفيديا"), ("特斯拉", "تسلا")):
+        cleaned = cleaned.replace(cjk_src, ar_dst)
+    # Strip Hiragana, Katakana, Kanji/Hanzi, Hangul, CJK punctuation
+    cleaned = _CJK_NOISE_RE.sub("", cleaned)
+    # Fix accidental fused Latin fragments inside Arabic words (e.g. تتميزbymوجات -> تتميز بموجات)
+    cleaned = re.sub(r"([\u0600-\u06FF])\s*bym\s*([\u0600-\u06FF])", r"\1 بم\2", cleaned, flags=re.I)
+    # Collapse duplicate or orphaned Arabic diacritics
+    cleaned = re.sub(r"([\u064B-\u065F])\1+", r"\1", cleaned)
+    cleaned = re.sub(r"(?<![\u0621-\u064A])[\u064B-\u065F]+", "", cleaned)
+    # Clean stray horizontal spaces left behind by removed tokens
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r" +([،؛؟!.,:])", r"\1", cleaned)
+
+    for idx, orig in enumerate(shields):
+        cleaned = cleaned.replace(f"\x00SHIELD_{idx}\x00", orig)
+    return cleaned
+
+
+def _decode_data_url_bytes(data_url: str, fallback_mime: str = "image/jpeg") -> tuple[bytes, str] | None:
+    raw_str = str(data_url or "").strip()
+    if not raw_str:
+        return None
+    mime = fallback_mime
+    b64_part = raw_str
+    if raw_str.startswith("data:"):
+        header, _, rest = raw_str.partition(",")
+        if not rest:
+            return None
+        b64_part = rest.strip()
+        m_mime = re.match(r"data:([^;]+)", header)
+        if m_mime:
+            mime = m_mime.group(1).strip()
+    try:
+        data = base64.b64decode(b64_part, validate=False)
+    except Exception:
+        return None
+    if not data:
+        return None
+    return data, mime
+
+
+def _aether_gradio_payload(payload: dict[str, Any]) -> tuple[str, list[list[Any]], str]:
+    prompt = str(payload.get("prompt") or "").strip()
+    system = str(payload.get("system") or payload.get("system_prompt") or "").strip()
+    messages = payload.get("messages")
+    raw_msgs = messages if isinstance(messages, list) else []
+    if not prompt:
+        for msg in reversed(raw_msgs):
+            if isinstance(msg, dict) and str(msg.get("role") or "") == "user":
+                prompt = str(msg.get("content") or "").strip()
+                if prompt:
+                    break
+    if not prompt:
+        if payload.get("image_base64") or payload.get("images"):
+            prompt = "صف هذه الصورة بالتفصيل باللغة العربية."
+        else:
+            raise HTTPException(status_code=400, detail="Prompt is required.")
+
+    pairs: list[list[Any]] = []
     pending_user: str | None = None
-    for item in history:
-        if not isinstance(item, dict):
+    for msg in raw_msgs:
+        if not isinstance(msg, dict):
             continue
-        role = str(item.get("role") or "")
-        content = str(item.get("content") or "")
+        role = str(msg.get("role") or "").strip().lower()
+        content = str(msg.get("content") or "").strip()
         if not content:
+            continue
+        if role == "system":
+            if not system:
+                system = content
             continue
         if role == "user":
             if pending_user is not None:
-                pairs.append([pending_user, ""])
+                pairs.append([pending_user, "", [], None])
             pending_user = content
         elif role == "assistant":
             if pending_user is not None:
-                pairs.append([pending_user, content])
+                pairs.append([pending_user, content, [], None])
                 pending_user = None
             else:
-                pairs.append(["", content])
+                pairs.append(["", content, [], None])
     if pending_user is not None and pending_user != prompt:
-        pairs.append([pending_user, ""])
-    full_prompt = f"[System instructions]\n{system.strip()}\n\n{prompt}" if system.strip() else prompt
+        pairs.append([pending_user, "", [], None])
+
+    # Layer 1 fix for Japanese/Chinese/English leakage in Arabic replies:
+    is_ar = _has_arabic(prompt)
+    lang_guard = (
+        "اكتب ردك بالكامل باللغة العربية الواضحة والسليمة فقط، دون إدخال كلمات أجنبية عشوائية إلا للأسماء التقنية أو الأكواد."
+        if is_ar
+        else "Reply strictly in the user's language."
+    )
+    if system:
+        full_prompt = f"[System instructions]\n{system}\n\n{lang_guard}\n\n[User message]\n{prompt}"
+    else:
+        full_prompt = f"{lang_guard}\n\n[User message]\n{prompt}"
     return full_prompt, pairs, prompt
 
 
-async def _start_aether_gradio_call(client: httpx.AsyncClient, full_prompt: str, pairs: list[list[str]]) -> tuple[str, str]:
-    call_url = f"{AETHER_SPACE_URL}/gradio_api/call/predict"
+_aether_file_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_AETHER_FILE_CACHE_TTL = 1800.0  # 30 minutes
+
+
+async def _prepare_aether_files(client: httpx.AsyncClient, payload: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    files: list[dict[str, Any]] = []
+    candidates: list[tuple[str, str]] = []
+
+    single_b64 = payload.get("image_base64")
+    if isinstance(single_b64, str) and single_b64.strip():
+        candidates.append((single_b64, str(payload.get("mime") or "image/jpeg")))
+
+    multi = payload.get("images")
+    if isinstance(multi, list):
+        for item in multi[:8]:
+            if isinstance(item, str) and item.strip():
+                candidates.append((item, "image/jpeg"))
+            elif isinstance(item, dict):
+                d = str(item.get("dataUrl") or item.get("image_base64") or item.get("data") or "").strip()
+                m = str(item.get("mime") or item.get("mime_type") or "image/jpeg").strip()
+                if d:
+                    candidates.append((d, m))
+
+    for idx, (data_url, mime) in enumerate(candidates):
+        decoded = _decode_data_url_bytes(data_url, mime)
+        if not decoded:
+            continue
+        raw_bytes, safe_mime = decoded
+        ext = "jpg"
+        if "png" in safe_mime:
+            ext = "png"
+        elif "webp" in safe_mime:
+            ext = "webp"
+        elif "gif" in safe_mime:
+            ext = "gif"
+        elif "mp4" in safe_mime:
+            ext = "mp4"
+        cache_key = hashlib.sha256(raw_bytes).hexdigest()
+        now_ts = time.time()
+        cached_entry = _aether_file_cache.get(cache_key)
+        if cached_entry and (now_ts - cached_entry[0]) < _AETHER_FILE_CACHE_TTL:
+            files.append(cached_entry[1])
+            continue
+        safe_name = f"genisi-aether-{idx}.{ext}"
+        try:
+            got = await _upload_to_gradio_space(client, AETHER_SPACE_URL, raw_bytes, safe_name, safe_mime)
+            fd_obj: dict[str, Any] | None = None
+            if isinstance(got, tuple) and len(got) == 2 and got[0]:
+                remote_path, public_url = got
+                fd_obj = {
+                    "path": remote_path,
+                    "url": public_url,
+                    "orig_name": safe_name,
+                    "size": len(raw_bytes),
+                    "mime_type": safe_mime,
+                    "meta": {"_type": "gradio.FileData"},
+                }
+            elif isinstance(got, dict) and got.get("path"):
+                fd_obj = got
+            if fd_obj:
+                if len(_aether_file_cache) > 64:
+                    oldest = min(_aether_file_cache.items(), key=lambda kv: kv[1][0])[0]
+                    _aether_file_cache.pop(oldest, None)
+                _aether_file_cache[cache_key] = (now_ts, fd_obj)
+                files.append(fd_obj)
+        except Exception as exc:
+            _log_model_error("Aether-upload", exc)
+    return files
+
+
+async def _start_aether_gradio_call(
+    client: httpx.AsyncClient,
+    full_prompt: str,
+    pairs: list[list[Any]],
+    *,
+    files: list[dict[str, Any]] | None = None,
+    thinking_mode: bool = False,
+    is_arabic: bool = False,
+    max_new_tokens: int = 2048,
+    model_name: str = MINICPM_VISION_MODEL,
+) -> tuple[str, str]:
+    # Exact 18-parameter predict() signature of openbmb-minicpm-v-4-7-demo.hf.space (app (3).py)
+    # Layer 2 fix for Japanese/Chinese/English leakage in Arabic replies:
+    # Lower temperature, tighter top_p, and drastically lower top_k (20 instead of 100) for Arabic.
+    if is_arabic:
+        temperature = 0.35
+        top_p = 0.72
+        top_k = 20
+    else:
+        temperature = 0.6
+        top_p = 0.85
+        top_k = 40
+
+    # Normalize history turns to [user, assistant, turn_files, tool_messages]
+    norm_history: list[list[Any]] = []
+    for turn in pairs or []:
+        if not isinstance(turn, list):
+            continue
+        u = str(turn[0] or "") if len(turn) > 0 else ""
+        a = str(turn[1] or "") if len(turn) > 1 else ""
+        f = turn[2] if len(turn) > 2 and isinstance(turn[2], list) else []
+        tm = turn[3] if len(turn) > 3 else None
+        norm_history.append([u, a, f, tm])
+
+    has_files = bool(files)
+    # Fast-path for images: skip slow chain-of-thought reasoning & cut vision tokens 4x
+    eff_thinking = False if has_files else bool(thinking_mode)
+    eff_max_tokens = min(max_new_tokens, 1024) if has_files else max_new_tokens
+    # Keep Space's exact default mm_processor_kwargs ("4x", None) so ModelBest API never rejects the request;
+    # speed comes from client-side 1280px JPEG compression, thinking_mode=False, SHA-256 upload cache, and capped tokens.
+    eff_downsample = "4x"
+    eff_max_slices = None
+
+    payload_data = [
+        full_prompt,                              # 0: message
+        norm_history,                             # 1: history
+        files if files else None,                 # 2: files (up to 64 images or 1 video)
+        eff_thinking,                             # 3: thinking_mode
+        int(max(1, min(16384, eff_max_tokens))),  # 4: max_new_tokens
+        float(temperature),                       # 5: temperature
+        float(top_p),                             # 6: top_p
+        int(top_k),                               # 7: top_k
+        8 if has_files else 16,                   # 8: max_frames
+        "Sampling",                               # 9: generation_mode
+        True,                                     # 10: streaming_mode
+        2,                                        # 11: beam_width
+        eff_downsample,                           # 12: downsample_mode
+        eff_max_slices,                           # 13: max_slice_nums
+        None,                                     # 14: tools
+        "auto",                                   # 15: tool_choice
+        None,                                     # 16: tool_messages
+        model_name,                               # 17: model_name
+    ]
+
+    prefix = str(_qwen_meta_cache.get(f"prefix:{AETHER_SPACE_URL}") or "/gradio_api")
+    call_url = f"{AETHER_SPACE_URL}{prefix}/call/predict"
     resp = await client.post(
         call_url,
         headers=_hf_space_headers(AETHER_SPACE_URL),
-        json={"data": [full_prompt, pairs, True, 1.0, 0.95]},
+        json={"data": payload_data},
         timeout=45.0,
     )
+    if resp.status_code == 404 and prefix == "/gradio_api":
+        prefix = ""
+        call_url = f"{AETHER_SPACE_URL}/call/predict"
+        resp = await client.post(
+            call_url,
+            headers=_hf_space_headers(AETHER_SPACE_URL),
+            json={"data": payload_data},
+            timeout=45.0,
+        )
     if not 200 <= resp.status_code < 300:
         raise ModelUpstreamError("start", resp.status_code, resp.headers.get("retry-after"))
     try:
@@ -2147,35 +2560,84 @@ async def _start_aether_gradio_call(client: httpx.AsyncClient, full_prompt: str,
     event_id = started.get("event_id") if isinstance(started, dict) else None
     if not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", event_id):
         raise ModelUpstreamError("protocol")
+    _qwen_meta_cache[f"prefix:{AETHER_SPACE_URL}"] = prefix
     return call_url, event_id
 
 
-def _extract_aether_text(raw_data: str) -> str | None:
+def _extract_aether_text(raw_data: str, *, force_arabic: bool = False) -> str | None:
     if not raw_data or raw_data == "null":
         return None
     try:
         parsed = json.loads(raw_data)
     except ValueError:
         return None
-    if isinstance(parsed, list) and parsed and isinstance(parsed[0], str):
-        return parsed[0]
-    if isinstance(parsed, str):
-        return parsed
+
+    item: Any = parsed[0] if (isinstance(parsed, list) and parsed) else parsed
+    # Layer 3 fix: handle MiniCPM-V 4.7 dict output {"content": ..., "reasoning": ...} + strip stray CJK
+    if isinstance(item, dict):
+        content = str(item.get("content") or "")
+        reasoning = str(item.get("reasoning") or "").strip()
+        if content:
+            content = _strip_stray_cjk(content, force_arabic=force_arabic)
+        if reasoning:
+            reasoning = _strip_stray_cjk(reasoning, force_arabic=force_arabic)
+            return f"<think>{reasoning}</think>\n{content}" if content else f"<think>{reasoning}</think>"
+        return content
+    if isinstance(item, str):
+        return _strip_stray_cjk(item, force_arabic=force_arabic)
     return None
 
 
-@app.post("/api/models/aether/stream")
-async def aether_model_stream(request: Request, payload: dict[str, Any] = Body(...)) -> StreamingResponse:
-    """Stream Genisi 5 Aether responses from MiniCPM5-15B-A2.5B Hugging Face Space."""
-    _rate_limit("aether-stream:" + _sha(_client_ip(request)), 24, 60)
-    full_prompt, pairs, user_prompt = _aether_gradio_payload(payload)
+async def _minicpm_vision_fallback_sse(
+    compat_items: list[tuple[bytes, str, str]],
+    skipped_names: list[str],
+    user_prompt: str,
+    payload: dict[str, Any],
+):
+    """Fallback SSE stream using MiniCPM-V 4.7 when Gemma 4 31B IT stops/fails.
+    Receives only MiniCPM-compatible media (images OR 1 video) and notes any skipped PDF/audio files.
+    """
+    full_prompt, pairs, clean_prompt = _aether_gradio_payload(
+        {**payload, "prompt": user_prompt or "صف المحتوى المرفق بالتفصيل باللغة العربية."}
+    )
+    is_ar = _has_arabic(clean_prompt)
+    skip_note = ""
+    if skipped_names:
+        skip_note = (
+            f"ملاحظة: تعذّر تمرير الملفات غير المتوافقة مع النموذج الاحتياطي "
+            f"({', '.join(skipped_names[:4])}). تم تحليل الملفات المتوافقة فقط.\n\n"
+        )
 
-    async def _sse_generator():
-        yield b": connected\n\n"
-        latest = ""
+    latest = ""
+    last_exc: Exception | None = None
+    for candidate_model in (MINICPM_VISION_MODEL, "MiniCPM-V-4.7-1B"):
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(240.0, connect=15.0), follow_redirects=True) as client:
-                call_url, event_id = await _start_aether_gradio_call(client, full_prompt, pairs)
+                files: list[dict[str, Any]] = []
+                for idx, (raw_bytes, safe_mime, orig_name) in enumerate(compat_items):
+                    ext = "mp4" if "mp4" in safe_mime else ("webm" if "webm" in safe_mime else ("png" if "png" in safe_mime else ("webp" if "webp" in safe_mime else "jpg")))
+                    safe_name = orig_name or f"fallback-{idx}.{ext}"
+                    if "." not in safe_name:
+                        safe_name = f"{safe_name}.{ext}"
+                    got = await _upload_to_gradio_space(client, AETHER_SPACE_URL, raw_bytes, safe_name, safe_mime)
+                    if isinstance(got, tuple) and len(got) == 2 and got[0]:
+                        files.append({
+                            "path": got[0],
+                            "url": got[1],
+                            "orig_name": safe_name,
+                            "size": len(raw_bytes),
+                            "mime_type": safe_mime,
+                            "meta": {"_type": "gradio.FileData"},
+                        })
+                call_url, event_id = await _start_aether_gradio_call(
+                    client,
+                    full_prompt,
+                    pairs,
+                    files=files,
+                    thinking_mode=False,
+                    is_arabic=is_ar,
+                    model_name=candidate_model,
+                )
                 async with client.stream(
                     "GET",
                     f"{call_url}/{event_id}",
@@ -2191,30 +2653,147 @@ async def aether_model_stream(request: Request, payload: dict[str, Any] = Body(.
                                 continue
                             event, raw_data, _ = item
                             if event == "error":
+                                err_str = str(raw_data or "")
+                                if "content_policy_violation" in err_str:
+                                    msg = "توقف Gemma مؤقتاً، ورفض MiniCPM-V 4.7 معالجة المحتوى بسبب فلتر المحتوى الخاص به."
+                                    yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n".encode("utf-8")
+                                    return
                                 raise ModelUpstreamError("stream")
                             if event not in {"generating", "complete"}:
                                 continue
-                            txt = _extract_aether_text(raw_data)
+                            txt = _extract_aether_text(raw_data, force_arabic=is_ar)
                             if txt is not None:
-                                if txt.startswith("Error:"):
-                                    raise ModelUpstreamError("provider")
-                                if txt != latest:
-                                    latest = txt
-                                    frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
+                                full_txt = skip_note + txt if skip_note else txt
+                                if full_txt != latest:
+                                    latest = full_txt
+                                    frame = [None, None, None, None, [{"role": "user", "content": clean_prompt}, {"role": "assistant", "content": latest}]]
                                     yield f"event: generating\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n".encode("utf-8")
                             if event == "complete":
                                 if not latest.strip():
                                     raise ModelUpstreamError("protocol")
-                                final_frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
+                                final_frame = [None, None, None, None, [{"role": "user", "content": clean_prompt}, {"role": "assistant", "content": latest}]]
                                 yield f"event: complete\ndata: {json.dumps(final_frame, ensure_ascii=False)}\n\n".encode("utf-8")
                                 return
                     raise ModelUpstreamError("stream")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            _log_model_error("Aether", exc)
-            msg = _model_error_message("Aether", exc)
-            yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n".encode("utf-8")
+            last_exc = exc
+            _log_model_error(f"MiniCPM-Fallback({candidate_model})", exc)
+            if latest.strip():
+                break
+            continue
+    msg = _model_error_message("Aether", last_exc or ModelUpstreamError("stream"))
+    yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n".encode("utf-8")
+
+
+@app.get("/api/vision/health")
+async def vision_router_health() -> dict[str, Any]:
+    """Return Gemma 4 31B IT multi-key router status (never exposes raw API keys)."""
+    return {"ok": True, **get_vision_router_status()}
+
+
+@app.post("/api/models/vision/stream")
+async def vision_model_stream(request: Request, payload: dict[str, Any] = Body(...)) -> StreamingResponse:
+    """Dedicated Gemma 4 31B IT image-reading stream with 10-key round-robin & failover."""
+    _rate_limit("vision-stream:" + _sha(_client_ip(request)), 30, 60)
+    prompt = str(payload.get("prompt") or payload.get("message") or "").strip()
+    if not prompt:
+        msgs = payload.get("messages")
+        if isinstance(msgs, list):
+            for m in reversed(msgs):
+                if isinstance(m, dict) and str(m.get("role") or "") == "user":
+                    prompt = str(m.get("content") or "").strip()
+                    if prompt:
+                        break
+    return StreamingResponse(
+        stream_gemma_vision_sse(payload, prompt, fallback_fn=_minicpm_vision_fallback_sse),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/models/aether/stream")
+async def aether_model_stream(request: Request, payload: dict[str, Any] = Body(...)) -> StreamingResponse:
+    """Stream Genisi 5 Aether responses from MiniCPM-V 4.7 (openbmb-minicpm-v-4-7-demo.hf.space)."""
+    _rate_limit("aether-stream:" + _sha(_client_ip(request)), 24, 60)
+    full_prompt, pairs, user_prompt = _aether_gradio_payload(payload)
+    # Route ALL image reading exclusively to Gemma 4 31B IT via the 10-key Google AI Studio router
+    if (isinstance(payload.get("image_base64"), str) and payload.get("image_base64").strip()) or (isinstance(payload.get("media_base64"), str) and payload.get("media_base64").strip()) or (isinstance(payload.get("media_items"), list) and len(payload.get("media_items")) > 0):
+        return StreamingResponse(
+            stream_gemma_vision_sse(payload, user_prompt, fallback_fn=_minicpm_vision_fallback_sse),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
+        )
+    is_ar = _has_arabic(user_prompt)
+    thinking_mode = bool(payload.get("thinking", False))
+
+    async def _sse_generator():
+        yield b": connected\n\n"
+        latest = ""
+        last_exc: Exception | None = None
+        for candidate_model in (MINICPM_VISION_MODEL, "MiniCPM-V-4.7-1B"):
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(240.0, connect=15.0), follow_redirects=True) as client:
+                    files = await _prepare_aether_files(client, payload)
+                    call_url, event_id = await _start_aether_gradio_call(
+                        client,
+                        full_prompt,
+                        pairs,
+                        files=files,
+                        thinking_mode=thinking_mode,
+                        is_arabic=is_ar,
+                        model_name=candidate_model,
+                    )
+                    async with client.stream(
+                        "GET",
+                        f"{call_url}/{event_id}",
+                        headers=_hf_space_headers(AETHER_SPACE_URL, accept="text/event-stream"),
+                        timeout=240.0,
+                    ) as upstream:
+                        if upstream.status_code >= 400:
+                            raise ModelUpstreamError("stream", upstream.status_code, upstream.headers.get("retry-after"))
+                        async with aclosing(_qwen_sse_events(upstream, idle_limit=220.0)) as events:
+                            async for item in events:
+                                if item is None:
+                                    yield b": keepalive\n\n"
+                                    continue
+                                event, raw_data, _ = item
+                                if event == "error":
+                                    err_str = str(raw_data or "")
+                                    print(f"model_gateway_detail model=Aether({candidate_model}) event=error data={err_str[:500]}", flush=True)
+                                    if "content_policy_violation" in err_str:
+                                        msg = "رفض خادم قراءة الصور (MiniCPM-V 4.7) معالجة هذه الصورة أو الرسالة بسبب فلتر المحتوى الخاص به. جرّب صورة أو صياغة أخرى."
+                                        yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n".encode("utf-8")
+                                        return
+                                    raise ModelUpstreamError("stream")
+                                if event not in {"generating", "complete"}:
+                                    continue
+                                txt = _extract_aether_text(raw_data, force_arabic=is_ar)
+                                if txt is not None:
+                                    if txt.startswith("Error:"):
+                                        raise ModelUpstreamError("provider")
+                                    if txt != latest:
+                                        latest = txt
+                                        frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
+                                        yield f"event: generating\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n".encode("utf-8")
+                                if event == "complete":
+                                    if not latest.strip():
+                                        raise ModelUpstreamError("protocol")
+                                    final_frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
+                                    yield f"event: complete\ndata: {json.dumps(final_frame, ensure_ascii=False)}\n\n".encode("utf-8")
+                                    return
+                        raise ModelUpstreamError("stream")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                _log_model_error(f"Aether({candidate_model})", exc)
+                if latest.strip():
+                    break
+                continue
+        msg = _model_error_message("Aether", last_exc or ModelUpstreamError("stream"))
+        yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n".encode("utf-8")
 
     return StreamingResponse(
         _sse_generator(),
@@ -2225,12 +2804,23 @@ async def aether_model_stream(request: Request, payload: dict[str, Any] = Body(.
 
 @app.post("/api/models/aether/once")
 async def aether_model_once(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """Single non-streaming call to Genisi 5 Aether (MiniCPM5-15B-A2.5B Space)."""
+    """Single non-streaming call to Genisi 5 Aether (MiniCPM-V 4.7 Space)."""
     _rate_limit("aether-once:" + _sha(_client_ip(request)), 24, 60)
-    full_prompt, pairs, _ = _aether_gradio_payload(payload)
+    full_prompt, pairs, user_prompt = _aether_gradio_payload(payload)
+    is_ar = _has_arabic(user_prompt)
+    thinking_mode = bool(payload.get("thinking", False))
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
-            call_url, event_id = await _start_aether_gradio_call(client, full_prompt, pairs)
+            files = await _prepare_aether_files(client, payload)
+            call_url, event_id = await _start_aether_gradio_call(
+                client,
+                full_prompt,
+                pairs,
+                files=files,
+                thinking_mode=thinking_mode,
+                is_arabic=is_ar,
+                model_name=MINICPM_VISION_MODEL,
+            )
             async with client.stream(
                 "GET",
                 f"{call_url}/{event_id}",
@@ -2249,7 +2839,7 @@ async def aether_model_once(request: Request, payload: dict[str, Any] = Body(...
                             raise ModelUpstreamError("stream")
                         if event not in {"generating", "complete"}:
                             continue
-                        txt = _extract_aether_text(raw_data)
+                        txt = _extract_aether_text(raw_data, force_arabic=is_ar)
                         if txt is not None:
                             if txt.startswith("Error:"):
                                 raise ModelUpstreamError("provider")
@@ -2431,6 +3021,7 @@ async def model_image_generate(request: Request, payload: dict[str, Any] = Body(
     prompt = str(payload.get("prompt") or "").strip()[:1800]
     if not prompt:
         raise HTTPException(422, "وصف الصورة مطلوب")
+    _rate_limit("image-generate:" + _sha(_client_ip(request)), 8, 60)
     model_id = str(payload.get("model") or "DALL-E").strip()[:60] or "DALL-E"
 
     attempts = [
@@ -2464,6 +3055,7 @@ async def model_image_edit(request: Request, payload: dict[str, Any] = Body(...)
     prompt = str(payload.get("prompt") or "").strip()[:1200]
     if not prompt:
         raise HTTPException(422, "تعليمات تعديل الصورة مطلوبة")
+    _rate_limit("image-edit:" + _sha(_client_ip(request)), 8, 60)
 
     image_url = str(payload.get("image_url") or "").strip()
     image_b64 = _strip_data_uri_prefix(payload.get("image_base64") or "")
@@ -2486,6 +3078,7 @@ async def model_image_edit(request: Request, payload: dict[str, Any] = Body(...)
             raise HTTPException(422, "يرجى إرفاق صورة أو تمرير رابط صورة عام")
 
         edit_attempts = [
+            ("https://prexzyapis.com/ai/imgtoimg", {"image": public_img_url, "prompt": prompt}),
             (f"{IMAGE_API_BASE_URL}/ai/imageedit", {"prompt": prompt, "image": public_img_url}),
             (f"{OMEGATECH_AI_BASE_URL}/Nanobana-extra", {"action": "edit", "image": public_img_url, "prompt": prompt}),
             (f"{OMEGATECH_AI_BASE_URL}/flux", {"action": "edit", "prompt": prompt, "imageUrl": public_img_url}),
@@ -2576,143 +3169,141 @@ def _extract_video_url_from_json(obj: Any) -> str:
     return ""
 
 
-async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool) -> tuple[bytes | None, str]:
-    """Call free unlimited Txt2video API directly from Python with generous timeout and clean retry."""
+async def _generate_video_via_rest_api(prompt: str, ratio: str, sound: bool, image_url: str = "", image2_url: str = "") -> tuple[bytes | None, str]:
+    """Submit video generation through the configured Omegatech Txt2video gateway.
+
+    The gateway contract used by the app is GET VIDEO_API_URL?action=generate with
+    prompt/ratio/sound, returning either a videoUrl or a task identifier. Avoid the
+    unrelated synchronous Prexzy endpoint, which can sit behind a 100-second proxy
+    limit and return Cloudflare HTTP 524 before the app receives a result.
+    """
     clean_ratio = ratio if ratio in {"auto", "1:1", "16:9", "9:16", "4:3", "3:4"} else "auto"
-    sound_str = "true" if sound else "false"
-    base_prompt = _trim_prompt_cleanly(prompt, 950)
-    short_prompt = _trim_prompt_cleanly(prompt, 480)
-    # Use 5s duration so upstream Cloudflare proxy doesn't time out with HTTP 524 (>100s),
-    # and always allow a second retry on transient 524/502/503/504 errors.
-    attempts = [
-        (base_prompt, "5", sound_str),
-        (short_prompt, "5", sound_str),
-    ]
+    params: dict[str, Any] = {
+        "action": "generate",
+        "prompt": _trim_prompt_cleanly(prompt, 950),
+        "ratio": "16:9" if clean_ratio == "auto" else clean_ratio,
+        "sound": "true" if sound else "false",
+    }
+    # Keep optional frame references available to gateways that support img2video.
+    # Text-to-video remains compatible because these fields are omitted when absent.
+    if image_url:
+        params["image"] = image_url
+    if image2_url:
+        params["image2"] = image2_url
 
-    last_err = "تعذر الاتصال بخدمة الفيديو"
-    req_timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
+    req_timeout = httpx.Timeout(connect=25.0, read=110.0, write=30.0, pool=25.0)
     async with httpx.AsyncClient(timeout=req_timeout, follow_redirects=True) as client:
-        for attempt_idx, (cur_prompt, cur_dur, cur_audio) in enumerate(attempts):
+        try:
+            response = await client.get(VIDEO_API_URL, params=params, headers=_DEFAULT_OUTBOUND_HEADERS)
+        except httpx.TimeoutException as exc:
+            raise RuntimeError("انتهت مهلة الاتصال ببوابة توليد الفيديو قبل استلام رد") from exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"تعذر الاتصال ببوابة توليد الفيديو: {str(exc)[:160]}") from exc
+
+        if _sniff_video_mp4(response.content, response.headers.get("content-type", "")):
+            return response.content, ""
+
+        try:
+            data = response.json()
+        except Exception:
+            data = None
+
+        if response.status_code >= 400:
+            if response.status_code == 524:
+                raise RuntimeError("بوابة الفيديو أعادت HTTP 524: انتهت مهلة الخادم الوسيط أثناء انتظار مزوّد التوليد")
+            detail = ""
+            if isinstance(data, dict):
+                detail = str(data.get("message") or data.get("error") or data.get("detail") or "")
+            if not detail:
+                detail = (response.text or "").strip()[:180]
+            raise RuntimeError(f"Video API HTTP {response.status_code}" + (f": {detail}" if detail else ""))
+
+        if isinstance(data, dict) and (
+            data.get("success") is False
+            or data.get("status") is False
+            or (data.get("statusCode") and str(data.get("statusCode")) not in {"200", "201"})
+        ):
+            detail = str(data.get("message") or data.get("error") or "رفض مزوّد الفيديو الطلب")
+            raise RuntimeError(detail[:220])
+
+        direct_url = _extract_video_url_from_json(data) if data is not None else ""
+        if direct_url:
             try:
-                vid_params: dict[str, Any] = {
-                    "prompt": cur_prompt,
-                    "duration": cur_dur,
-                    "ratio": "16:9" if clean_ratio == "auto" else clean_ratio,
-                    "audio": cur_audio,
-                }
-                r = await client.get(
-                    "https://prexzyapis.com/ai/hapgeta-video",
-                    params=vid_params,
+                download = await client.get(direct_url, headers=_DEFAULT_OUTBOUND_HEADERS, timeout=75.0)
+                if download.status_code < 400 and _sniff_video_mp4(download.content, download.headers.get("content-type", "")):
+                    return download.content, direct_url
+            except httpx.HTTPError:
+                pass
+            # A valid provider URL is still usable directly by the browser if server-side
+            # caching is unavailable or the CDN declines the backend download.
+            return None, direct_url
+
+        nested = data.get("data") if isinstance(data, dict) else {}
+        if not isinstance(nested, dict):
+            nested = {}
+        task_id = str(
+            (data or {}).get("task_id")
+            or (data or {}).get("taskId")
+            or (data or {}).get("request_id")
+            or (data or {}).get("id")
+            or nested.get("taskKey")
+            or nested.get("task_key")
+            or nested.get("task_id")
+            or nested.get("taskId")
+            or nested.get("id")
+            or ""
+        ).strip()
+        if not task_id:
+            raise RuntimeError("لم تُرجع بوابة الفيديو رابط videoUrl أو معرّف مهمة صالحاً")
+
+        deadline = time.time() + 360.0
+        while time.time() < deadline:
+            await asyncio.sleep(5.0)
+            try:
+                status_response = await client.get(
+                    VIDEO_API_URL,
+                    params={"action": "status", "task_id": task_id, "id": task_id},
                     headers=_DEFAULT_OUTBOUND_HEADERS,
+                    timeout=35.0,
                 )
-                if r.status_code < 400 and _sniff_video_mp4(r.content, r.headers.get("content-type", "")):
-                    return r.content, ""
-                text = r.text or ""
-                try:
-                    data = r.json()
-                except Exception:
-                    data = None
-
-                if r.status_code >= 400 or (
-                    isinstance(data, dict)
-                    and (
-                        data.get("status") is False
-                        or data.get("success") is False
-                        or (data.get("statusCode") and int(data["statusCode"]) != 200)
-                    )
-                ):
-                    msg = str((data or {}).get("message") or (data or {}).get("error") or f"HTTP {r.status_code}")
-                    last_err = msg[:220]
-                    if attempt_idx + 1 < len(attempts):
-                        await asyncio.sleep(1.5)
-                        continue
-                    raise RuntimeError(last_err)
-
-                direct_url = _extract_video_url_from_json(data) if data is not None else ""
-                if not direct_url:
-                    m = re.search(r"https?://[^\s\"'<>]+", text)
-                    if m:
-                        direct_url = re.sub(r"^http://", "https://", m.group(0), flags=re.I)
-                if direct_url:
-                    # Try caching MP4 bytes in Python for same-origin Range playback & encrypted DB sync;
-                    # if upstream CDN prefers direct browser access, fall back seamlessly to direct_url.
-                    try:
-                        dl = await client.get(direct_url, headers=_DEFAULT_OUTBOUND_HEADERS, timeout=60.0)
-                        if dl.status_code < 400 and _sniff_video_mp4(dl.content, dl.headers.get("content-type", "")):
-                            return dl.content, direct_url
-                    except Exception:
-                        pass
-                    return None, direct_url
-
-                nested = (data or {}).get("data") if isinstance(data, dict) else {}
-                if not isinstance(nested, dict):
-                    nested = {}
-                task_key = str(
-                    (data or {}).get("task_id")
-                    or (data or {}).get("taskId")
-                    or (data or {}).get("request_id")
-                    or (data or {}).get("id")
-                    or nested.get("taskKey")
-                    or nested.get("task_key")
-                    or nested.get("task_id")
-                    or nested.get("id")
-                    or ""
-                ).strip()
-                if not task_key:
-                    last_err = "لم تُرجع خدمة الفيديو رابط videoUrl صالحاً"
-                    if attempt_idx + 1 < len(attempts):
-                        await asyncio.sleep(1.5)
-                        continue
-                    raise RuntimeError(last_err)
-
-                base_root = VIDEO_API_URL.rsplit("/", 1)[0]
-                deadline = time.time() + 240.0
-                while time.time() < deadline:
-                    await asyncio.sleep(4.0)
-                    for poll_url, poll_params in (
-                        (f"{base_root}/txt2video-status", {"task_key": task_key}),
-                        (VIDEO_API_URL, {"action": "status", "task_id": task_key, "id": task_key}),
-                    ):
-                        try:
-                            sr = await client.get(poll_url, params=poll_params, headers=_DEFAULT_OUTBOUND_HEADERS, timeout=30.0)
-                            if sr.status_code >= 400:
-                                continue
-                            if _sniff_video_mp4(sr.content, sr.headers.get("content-type", "")):
-                                return sr.content, ""
-                            sj = sr.json()
-                            st = str(sj.get("status") or (sj.get("data") or {}).get("status") or "").lower()
-                            if st in {"failed", "error", "cancelled", "canceled"}:
-                                raise RuntimeError(str(sj.get("message") or sj.get("error") or "فشل توليد الفيديو"))
-                            found = _extract_video_url_from_json(sj)
-                            if found:
-                                try:
-                                    dl = await client.get(found, headers=_DEFAULT_OUTBOUND_HEADERS, timeout=60.0)
-                                    if dl.status_code < 400 and _sniff_video_mp4(dl.content, dl.headers.get("content-type", "")):
-                                        return dl.content, found
-                                except Exception:
-                                    pass
-                                return None, found
-                        except RuntimeError:
-                            raise
-                        except Exception:
-                            continue
-                raise RuntimeError("انتهت مهلة انتظار توليد الفيديو")
-            except Exception as exc:
-                last_err = str(exc)[:220]
-                if attempt_idx + 1 < len(attempts):
-                    await asyncio.sleep(1.5)
+                if status_response.status_code >= 500:
+                    # Status polling is safe to repeat; transient gateway failures do not
+                    # start a second generation job.
                     continue
-                raise RuntimeError(last_err) from exc
-    raise RuntimeError(last_err)
+                if status_response.status_code >= 400:
+                    continue
+                if _sniff_video_mp4(status_response.content, status_response.headers.get("content-type", "")):
+                    return status_response.content, ""
+                status_data = status_response.json()
+            except (httpx.HTTPError, ValueError):
+                continue
+
+            status_obj = status_data if isinstance(status_data, dict) else {"data": status_data}
+            nested_status = status_obj.get("data") if isinstance(status_obj.get("data"), dict) else {}
+            state = str(status_obj.get("status") or nested_status.get("status") or "").lower()
+            if state in {"failed", "error", "cancelled", "canceled"}:
+                detail = str(status_obj.get("message") or status_obj.get("error") or nested_status.get("message") or "فشل توليد الفيديو")
+                raise RuntimeError(detail[:220])
+            found_url = _extract_video_url_from_json(status_obj)
+            if found_url:
+                try:
+                    download = await client.get(found_url, headers=_DEFAULT_OUTBOUND_HEADERS, timeout=75.0)
+                    if download.status_code < 400 and _sniff_video_mp4(download.content, download.headers.get("content-type", "")):
+                        return download.content, found_url
+                except httpx.HTTPError:
+                    pass
+                return None, found_url
+
+        raise RuntimeError("انتهت مهلة انتظار اكتمال توليد الفيديو (6 دقائق)")
 
 
-async def _execute_video_job(task_id: str, prompt: str, ratio: str, sound: bool) -> None:
+async def _execute_video_job(task_id: str, prompt: str, ratio: str, sound: bool, image_url: str = "", image2_url: str = "") -> None:
     job = _video_jobs.get(task_id)
     if not job:
         return
     try:
         job["step"] = "generating"
-        mp4_bytes, remote_url = await _generate_video_via_rest_api(prompt, ratio, sound)
+        mp4_bytes, remote_url = await _generate_video_via_rest_api(prompt, ratio, sound, image_url=image_url, image2_url=image2_url)
         if mp4_bytes:
             try:
                 _vdir = Path("/app/data/videos") if Path("/app").exists() else Path("data/videos")
@@ -2743,6 +3334,7 @@ async def _execute_video_job(task_id: str, prompt: str, ratio: str, sound: bool)
             return
         raise RuntimeError("لم يتم استلام رابط فيديو صالح")
     except Exception as exc:
+        logger.warning("[Genisi Video] task %s failed: %s", task_id, str(exc)[:220])
         job.update(
             {
                 "status": "failed",
@@ -2758,10 +3350,64 @@ async def model_video_submit(request: Request, payload: dict[str, Any] = Body(..
     prompt = str(payload.get("prompt") or "").strip()[:1200]
     if not prompt:
         raise HTTPException(422, "وصف الفيديو مطلوب")
+    _rate_limit("video-submit:" + _sha(_client_ip(request)), 4, 300)
     ratio = str(payload.get("ratio") or "auto").strip()
     if ratio not in {"auto", "1:1", "16:9", "9:16", "4:3", "3:4"}:
         ratio = "auto"
     sound = payload.get("sound") is not False
+    image_url = str(payload.get("image_url") or payload.get("image") or "").strip()
+    image2_url = str(payload.get("image2_url") or payload.get("image2") or "").strip()
+    image_b64 = _strip_data_uri_prefix(payload.get("image_base64") or "")
+    image2_b64 = _strip_data_uri_prefix(payload.get("image2_base64") or "")
+    video_b64 = _strip_data_uri_prefix(payload.get("video_base64") or "")
+    video_mime = str(payload.get("video_mime") or "video/mp4").split(";")[0].strip().lower()
+    if not video_mime.startswith("video/"):
+        video_mime = "video/mp4"
+    in_mime = str(payload.get("mime") or "image/jpeg").split(";")[0].strip().lower()
+    if not in_mime.startswith("image/"):
+        in_mime = "image/jpeg"
+    image2_mime = str(payload.get("image2_mime") or in_mime).split(";")[0].strip().lower()
+    if not image2_mime.startswith("image/"):
+        image2_mime = "image/jpeg"
+
+    async def _resolve_public_img(url_val: str, b64_val: str, tag: str, mime_val: str) -> str:
+        if url_val.startswith("https://"):
+            return _validate_public_https_url(url_val)
+        if b64_val:
+            try:
+                raw_img = base64.b64decode(b64_val, validate=True)
+            except Exception as exc:
+                raise HTTPException(422, "بيانات الصورة المرجعية غير صالحة") from exc
+            if len(raw_img) > 20 * 1024 * 1024:
+                raise HTTPException(413, "حجم الصورة يتجاوز الحد المسموح")
+            ext = "jpg" if ("jpeg" in mime_val or "jpg" in mime_val) else ("webp" if "webp" in mime_val else "png")
+            async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as _cl:
+                pub = await _upload_to_public_temp_host(_cl, raw_img, f"vid-{tag}.{ext}", mime_val)
+                if pub:
+                    return pub
+            # Fallback: save locally and serve from public temp URL
+            tdir = Path("/app/data/temp_public") if Path("/app").exists() else Path("data/temp_public")
+            tdir.mkdir(parents=True, exist_ok=True)
+            fname = f"v_{uuid.uuid4().hex[:14]}.{ext}"
+            (tdir / fname).write_bytes(raw_img)
+            scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+            host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+            if host:
+                return f"{scheme}://{host}/api/media/temp/{fname}"
+        return ""
+
+    resolved_img1 = await _resolve_public_img(image_url, image_b64, "1", in_mime)
+    resolved_img2 = await _resolve_public_img(image2_url, image2_b64, "2", image2_mime)
+    resolved_video_url = ""
+    if video_b64:
+        try:
+            raw_vid = base64.b64decode(video_b64)
+            if len(raw_vid) <= 25 * 1024 * 1024:
+                v_ext = "webm" if "webm" in video_mime else ("mov" if "quicktime" in video_mime else "mp4")
+                async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as _vcl:
+                    resolved_video_url = await _upload_to_public_temp_host(_vcl, raw_vid, f"vid-edit.{v_ext}", video_mime) or ""
+        except Exception as _vexc:
+            print(f"[Genisi Video] edit video upload failed: {_vexc}", flush=True)
 
     _prune_video_jobs()
     task_id = f"vid_{uuid.uuid4().hex[:18]}"
@@ -2769,9 +3415,12 @@ async def model_video_submit(request: Request, payload: dict[str, Any] = Body(..
         "task_id": task_id,
         "status": "processing",
         "step": "queued",
+        "image_url": resolved_img1 or None,
+        "image2_url": resolved_img2 or None,
+        "source_video_url": resolved_video_url or None,
         "ts": time.time(),
     }
-    bg_task = asyncio.create_task(_execute_video_job(task_id, prompt, ratio, sound))
+    bg_task = asyncio.create_task(_execute_video_job(task_id, prompt, ratio, sound, resolved_img1, resolved_img2))
     _video_tasks[task_id] = bg_task
     bg_task.add_done_callback(lambda _: _video_tasks.pop(task_id, None))
     return {"ok": True, "status": "processing", "task_id": task_id}
@@ -2783,6 +3432,7 @@ async def model_video_status(request: Request, payload: dict[str, Any] = Body(..
     task_id = str(payload.get("task_id") or payload.get("id") or "").strip()[:160]
     if not task_id:
         raise HTTPException(422, "معرّف مهمة الفيديو مطلوب")
+    _rate_limit("video-status:" + _sha(_client_ip(request)), 240, 600)
 
     job = _video_jobs.get(task_id)
     if job is not None:
@@ -2842,7 +3492,7 @@ async def model_video_file(task_id: str, request: Request) -> Response:
             raw = None
     if not isinstance(raw, (bytes, bytearray)) or not raw:
         raise HTTPException(404, "ملف الفيديو غير موجود أو انتهت صلاحيته المؤقتة")
-    mime = str(job.get("mime") or "video/mp4")
+    mime = str((job or {}).get("mime") or "video/mp4")
     total = len(raw)
     base_headers = {
         "Accept-Ranges": "bytes",
@@ -2982,42 +3632,155 @@ def _parse_bing_rss(raw_xml: str) -> list[dict[str, str]]:
 
 @app.post("/api/tools/web-search")
 async def tool_web_search_python(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """Search with DuckDuckGo HTML/Lite and fall back to Bing RSS if markup is blocked or changed."""
+    """Search the open web across Bing, DuckDuckGo, Wikipedia, and Google News RSS in parallel with real publisher domains."""
     _rate_limit("web-search:" + _sha(_client_ip(request)), 20, 60)
     query = str(payload.get("query") or "").strip()[:400]
     if not query:
         raise HTTPException(422, "عبارة البحث مطلوبة")
 
-    providers = (
-        ("https://html.duckduckgo.com/html/", {"q": query}, _parse_ddg_html),
-        ("https://lite.duckduckgo.com/lite/", {"q": query}, _parse_ddg_html),
-        ("https://www.bing.com/search", {"q": query, "format": "rss", "setlang": "ar"}, _parse_bing_rss),
-    )
-    failures: list[str] = []
-    responded = False
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=3.0), follow_redirects=True) as client:
-            for url, params, parser in providers:
-                try:
-                    response = await client.get(url, params=params, headers=_DEFAULT_OUTBOUND_HEADERS)
-                    if response.status_code >= 400:
-                        failures.append(f"HTTP {response.status_code}")
-                        continue
-                    responded = True
-                    results = parser(response.text or "")
-                    if results:
-                        return {"ok": True, "query": query, "provider": urlsplit(url).hostname, "results": results}
-                except httpx.HTTPError as exc:
-                    failures.append(type(exc).__name__)
+    has_ar = bool(re.search(r"[\u0600-\u06FF]", query))
+    g_hl, g_gl, g_ceid = ("ar", "DZ", "DZ:ar") if has_ar else ("en-US", "US", "US:en")
+    wiki_host = "ar.wikipedia.org" if has_ar else "en.wikipedia.org"
+
+    def _host_of(u: str) -> str:
+        try:
+            h = (urlsplit(u).hostname or "").lower()
+            return h[4:] if h.startswith("www.") else h
+        except Exception:
+            return ""
+
+    def _parse_gnews_rss(raw_xml: str) -> list[dict[str, str]]:
+        import xml.etree.ElementTree as ET
+        out: list[dict[str, str]] = []
+        try:
+            root = ET.fromstring(raw_xml.encode("utf-8", errors="ignore"))
+        except Exception:
+            return out
+        for item in root.findall("./channel/item")[:10]:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            pub = (item.findtext("pubDate") or "").strip()
+            src_el = item.find("source")
+            src_name = (src_el.text or "").strip() if src_el is not None else ""
+            src_url = (src_el.attrib.get("url") or "").strip() if src_el is not None else ""
+            if src_name and title.endswith(f" - {src_name}"):
+                title = title[: -(len(src_name) + 3)].strip()
+            if not title or not link:
+                continue
+            domain = _host_of(src_url) or _host_of(link)
+            snippet = f"{src_name} ({pub})" if (src_name and pub) else (src_name or pub or title)
+            out.append({
+                "title": title,
+                "url": link,
+                "source_url": src_url or link,
+                "domain": domain,
+                "publisher": src_name or domain,
+                "snippet": snippet,
+                "engine": "news",
+            })
+        return out
+
+    async def _fetch_wiki(client: httpx.AsyncClient) -> list[dict[str, str]]:
+        try:
+            r = await client.get(
+                f"https://{wiki_host}/w/api.php",
+                params={"action": "query", "list": "search", "srsearch": query, "srlimit": 4, "format": "json", "utf8": 1},
+                headers={"User-Agent": "GenisiSearch/2.0"},
+            )
+            if r.status_code >= 400:
+                return []
+            out: list[dict[str, str]] = []
+            for it in (r.json().get("query", {}).get("search") or [])[:4]:
+                t = str(it.get("title") or "").strip()
+                if not t:
                     continue
-    except httpx.HTTPError as exc:
-        failures.append(type(exc).__name__)
+                u = f"https://{wiki_host}/wiki/{quote(t.replace(' ', '_'))}"
+                sn = re.sub(r"<[^>]+>", " ", html.unescape(str(it.get("snippet") or ""))).strip()
+                out.append({
+                    "title": t,
+                    "url": u,
+                    "source_url": u,
+                    "domain": wiki_host,
+                    "publisher": "Wikipedia",
+                    "snippet": sn[:260],
+                    "engine": "wikipedia",
+                })
+            return out
+        except Exception:
+            return []
 
-    if responded:
-        return {"ok": True, "query": query, "results": [], "message": "لم تُرجع محركات البحث نتائج قابلة للقراءة."}
-    detail = ", ".join(failures[-3:]) or "no search provider responded"
-    raise HTTPException(502, f"تعذر الوصول إلى مزودات البحث حالياً ({detail}). حاول مرة أخرى أو أعد صياغة البحث.")
+    async def _fetch_provider(client: httpx.AsyncClient, url: str, params: dict[str, Any], parser, tag: str) -> list[dict[str, str]]:
+        try:
+            r = await client.get(url, params=params, headers=_DEFAULT_OUTBOUND_HEADERS)
+            if r.status_code >= 400:
+                return []
+            rows = parser(r.text or "") or []
+            out: list[dict[str, str]] = []
+            for row in rows[:10]:
+                if not isinstance(row, dict) or not row.get("url"):
+                    continue
+                u = str(row["url"])
+                su = str(row.get("source_url") or u)
+                dom = str(row.get("domain") or _host_of(su) or _host_of(u))
+                out.append({
+                    "title": str(row.get("title") or dom),
+                    "url": u,
+                    "source_url": su,
+                    "domain": dom,
+                    "publisher": str(row.get("publisher") or dom),
+                    "snippet": str(row.get("snippet") or ""),
+                    "engine": str(row.get("engine") or tag),
+                })
+            return out
+        except Exception:
+            return []
 
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(6.5, connect=3.5), follow_redirects=True) as client:
+            batches = await asyncio.gather(
+                _fetch_provider(client, "https://www.bing.com/search", {"q": query, "format": "rss", "setlang": "ar" if has_ar else "en"}, _parse_bing_rss, "bing"),
+                _fetch_provider(client, "https://html.duckduckgo.com/html/", {"q": query}, _parse_ddg_html, "duckduckgo"),
+                _fetch_provider(client, "https://lite.duckduckgo.com/lite/", {"q": query}, _parse_ddg_html, "duckduckgo-lite"),
+                _fetch_provider(client, "https://news.google.com/rss/search", {"q": query, "hl": g_hl, "gl": g_gl, "ceid": g_ceid}, _parse_gnews_rss, "gnews"),
+                _fetch_wiki(client),
+                return_exceptions=True,
+            )
+    except Exception as exc:
+        raise HTTPException(502, f"تعذر الوصول إلى مزودات البحث حالياً ({type(exc).__name__}).")
+
+    # Round-robin interleave across engines + prioritize unique domains first
+    valid_batches = [b for b in batches if isinstance(b, list) and b]
+    merged: list[dict[str, str]] = []
+    max_len = max((len(b) for b in valid_batches), default=0)
+    for i in range(max_len):
+        for b in valid_batches:
+            if i < len(b):
+                merged.append(b[i])
+
+    seen_urls: set[str] = set()
+    seen_domains: set[str] = set()
+    primary: list[dict[str, str]] = []
+    overflow: list[dict[str, str]] = []
+    for item in merged:
+        ukey = item["url"].split("#")[0].rstrip("/").lower()
+        if not ukey or ukey in seen_urls:
+            continue
+        seen_urls.add(ukey)
+        dkey = (item.get("domain") or "").lower()
+        if dkey and dkey not in seen_domains and dkey != "news.google.com":
+            seen_domains.add(dkey)
+            primary.append(item)
+        else:
+            overflow.append(item)
+
+    final_results = (primary + overflow)[:12]
+    engines_used = sorted({r.get("engine", "") for r in final_results if r.get("engine")})
+    return {
+        "ok": True,
+        "query": query,
+        "provider": ", ".join(engines_used) or "open-web",
+        "results": final_results,
+    }
 
 @app.post("/api/tools/read-url")
 async def tool_read_url_python(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -3335,7 +4098,7 @@ async def extract_file_text(
     name: str = "file.txt",
     mime: str = "application/octet-stream",
 ) -> dict[str, Any]:
-    """Extract readable text from uploaded PDF/text/code/CSV/JSON files for Genisi 4 Atlas."""
+    """Extract readable text from uploaded PDF/text/code/CSV/JSON files automatically for Genisi 5 Aether."""
     raw = await request.body()
     if not raw:
         raise HTTPException(400, "الملف فارغ")
@@ -3391,30 +4154,6 @@ async def extract_file_text(
 app.include_router(genisi_auth_router)
 
 
-@app.get("/{asset_path:path}")
-def next_export_file(asset_path: str) -> FileResponse:
-    """Serve static-export files and extensionless Next.js routes safely."""
-    root = (Path(__file__).resolve().parent.parent / "web" / "build").resolve()
-    target = (root / asset_path).resolve()
-    if not target.is_relative_to(root):
-        raise HTTPException(404, "Not found")
-    if not target.is_file() and Path(asset_path).suffix == "":
-        route_html = (root / f"{asset_path}.html").resolve()
-        if route_html.is_relative_to(root) and route_html.is_file():
-            target = route_html
-        else:
-            route_index = (root / asset_path / "index.html").resolve()
-            if route_index.is_relative_to(root) and route_index.is_file():
-                target = route_index
-    if not target.is_file():
-        raise HTTPException(404, "Not found")
-    return FileResponse(target, headers={"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})
-
-
-# ---------------- Share Links & Real Notebooks (NotebookLM-style) ----------------
-_SHARE_STORE_PATH = Path("/app/data/shared_items.json")
-_NB_STORE_PATH = Path("/app/data/notebooks.json")
-_EXTRA_STORE_LOCK = threading.Lock()
 
 
 def _load_json_store(path: Path, default: Any) -> Any:
@@ -4087,14 +4826,25 @@ async def labs_merge_job(job_id: str) -> dict[str, Any]:
     return {"ok": bool(url), "merged_url": url, "job": _labs_job_summary(job, include_scenes=True)}
 
 
+def _iter_file_range(path: Path, start: int, length: int, chunk_size: int = 65536):
+    with path.open("rb") as fh:
+        fh.seek(start)
+        remaining = length
+        while remaining > 0:
+            data = fh.read(min(chunk_size, remaining))
+            if not data:
+                break
+            remaining -= len(data)
+            yield data
+
+
 @app.get("/api/labs/jobs/{job_id}/file")
 async def labs_job_merged_file(job_id: str, request: Request) -> Response:
     jid = re.sub(r"[^A-Za-z0-9_-]", "", str(job_id or ""))[:64]
     out_file = _labs_dir() / f"{jid}_merged.mp4"
     if not out_file.is_file():
         raise HTTPException(404, "Merged video not found")
-    raw = out_file.read_bytes()
-    total = len(raw)
+    total = out_file.stat().st_size
     headers = {
         "Accept-Ranges": "bytes",
         "Cache-Control": "private, max-age=1800",
@@ -4108,10 +4858,482 @@ async def labs_job_merged_file(job_id: str, request: Request) -> Response:
             end = int(end_s) if end_s else total - 1
             start = max(0, min(start, total - 1))
             end = max(start, min(end, total - 1))
+            length = end - start + 1
             headers["Content-Range"] = f"bytes {start}-{end}/{total}"
-            headers["Content-Length"] = str(end - start + 1)
-            return Response(content=raw[start : end + 1], status_code=206, media_type="video/mp4", headers=headers)
+            headers["Content-Length"] = str(length)
+            return StreamingResponse(_iter_file_range(out_file, start, length), status_code=206, media_type="video/mp4", headers=headers)
         except Exception:
             pass
     headers["Content-Length"] = str(total)
-    return Response(content=raw, status_code=200, media_type="video/mp4", headers=headers)
+    return StreamingResponse(_iter_file_range(out_file, 0, total), status_code=200, media_type="video/mp4", headers=headers)
+
+
+# ---------------- Magic Prompt Enhancer + Full Health Diagnostics ----------------
+@app.post("/api/prompt/enhance")
+async def prompt_enhance(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Rewrite a rough user prompt into a clear, high-impact prompt using Genisi 5 Aether (Atlas fallback)."""
+    _rate_limit("prompt-enh:" + _sha(_client_ip(request)), 30, 60)
+    raw_prompt = str(payload.get("prompt") or "").strip()[:2000]
+    if not raw_prompt:
+        raise HTTPException(422, "Prompt is required")
+    llm_in = (
+        "You are an expert prompt engineer. Rewrite the user's message into a clearer, more specific, high-quality prompt "
+        "that keeps the exact same language and intent. Return ONLY the improved prompt text, with no quotes, labels, or explanation.\n\n"
+        f"User prompt:\n{raw_prompt}"
+    )
+    improved, engine = await _run_art_agent_llm(llm_in)
+    clean = (improved or "").strip().strip('"').strip("'")
+    if len(clean) < 5:
+        clean = raw_prompt
+    return {"ok": True, "prompt": clean[:2500], "engine": engine}
+
+
+@app.get("/api/health/full")
+async def health_full() -> dict[str, Any]:
+    """Extended system health report for Genisi deployment diagnostics."""
+    edge_ok = False
+    try:
+        import importlib.util
+        edge_ok = importlib.util.find_spec("edge_tts") is not None
+    except Exception:
+        edge_ok = False
+    vdir = _videos_dir()
+    ldir = _labs_dir()
+    saved_videos = len(list(vdir.glob("*.mp4"))) if vdir.exists() else 0
+    active_jobs = sum(1 for j in _labs_jobs_mem.values() if j.get("state") == "running")
+    return {
+        "ok": True,
+        "ffmpeg_available": bool(_shutil.which("ffmpeg")),
+        "edge_tts_available": edge_ok,
+        "saved_videos": saved_videos,
+        "active_labs_jobs": active_jobs,
+        "labs_job_files": len(list(ldir.glob("ljob_*.json"))) if ldir.exists() else 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Live Real-Time News Endpoint (Real article photos from major news RSS feeds)
+# ---------------------------------------------------------------------------
+_NEWS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_NEWS_CACHE_TTL = 10800.0  # 3 hours automatic refresh cache
+
+_NEWS_FEEDS: dict[str, dict[str, list[tuple[str, str, str]]]] = {
+    "en": {
+        "technology": [
+            ("https://techcrunch.com/feed/", "TechCrunch", "Tech"),
+            ("https://feeds.bbci.co.uk/news/technology/rss.xml", "BBC Tech", "Tech"),
+            ("https://www.theverge.com/rss/index.xml", "The Verge", "Tech"),
+        ],
+        "world": [
+            ("https://feeds.bbci.co.uk/news/world/rss.xml", "BBC World", "World"),
+            ("https://www.aljazeera.com/xml/rss/all.xml", "Al Jazeera", "World"),
+        ],
+    },
+    "ar": {
+        "technology": [
+            ("https://www.aljazeera.net/aljazeerarss/a7c186be-1baa-4bd4-9d80-a84db769f779/73d0e1b4-532f-45ef-b135-bfdff8b8cab9", "الجزيرة", "Tech"),
+            ("https://feeds.bbci.co.uk/arabic/rss.xml", "BBC عربي", "Tech"),
+        ],
+        "world": [
+            ("https://feeds.bbci.co.uk/arabic/rss.xml", "BBC عربي", "World"),
+            ("https://www.france24.com/ar/rss", "فرانس 24", "World"),
+            ("https://www.skynewsarabia.com/rss", "سكاي نيوز عربية", "World"),
+        ],
+    },
+    "fr": {
+        "technology": [
+            ("https://www.numerama.com/feed/", "Numerama", "Tech"),
+            ("https://www.france24.com/fr/rss", "France 24", "Tech"),
+        ],
+        "world": [
+            ("https://www.france24.com/fr/rss", "France 24", "World"),
+            ("https://feeds.bbci.co.uk/afrique/rss.xml", "BBC Afrique", "World"),
+        ],
+    },
+}
+
+
+def _strip_html_tags(text: str) -> str:
+    clean = re.sub(r"<[^>]+>", " ", text or "")
+    clean = html_mod.unescape(clean)
+    return re.sub(r"\s+", " ", clean).strip()
+
+
+def _extract_rss_image(item: Any, raw_desc: str) -> str:
+    # 1. media:thumbnail / media:content / enclosure
+    for el in item.iter():
+        tag = el.tag.lower() if isinstance(el.tag, str) else ""
+        if tag.endswith("thumbnail") or tag.endswith("content") or tag.endswith("enclosure"):
+            url = (el.attrib.get("url") or "").strip()
+            mtype = (el.attrib.get("type") or "").lower()
+            if url.startswith("http") and (not mtype or mtype.startswith("image/") or re.search(r"\.(jpe?g|png|webp|gif)(\?|$)", url, re.I)):
+                return url
+    # 2. <img src="..."> inside description or content:encoded
+    for text in (raw_desc or "",):
+        m = re.search(r'<img[^>]+src=["\'](https?://[^"\']+)["\']', text, re.I)
+        if m:
+            return html_mod.unescape(m.group(1))
+    return ""
+
+
+def _parse_feed_items(xml_bytes: bytes, source_name: str, cat_label: str, limit_per_feed: int = 5) -> list[dict[str, Any]]:
+    import xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+    out: list[dict[str, Any]] = []
+    try:
+        root = ET.fromstring(xml_bytes)
+    except Exception:
+        return out
+
+    # RSS 2.0 <channel><item>
+    items = root.findall("./channel/item")
+    is_atom = False
+    if not items:
+        # Atom <entry>
+        items = [el for el in root.iter() if isinstance(el.tag, str) and el.tag.lower().endswith("}entry") or el.tag == "entry"]
+        is_atom = bool(items)
+
+    for item in items[:limit_per_feed]:
+        if is_atom:
+            title, link, raw_desc, pub, img = "", "", "", "", ""
+            for ch in item:
+                t = ch.tag.lower().split("}")[-1]
+                if t == "title" and ch.text:
+                    title = ch.text.strip()
+                elif t == "link":
+                    href = (ch.attrib.get("href") or "").strip()
+                    rel = (ch.attrib.get("rel") or "alternate").lower()
+                    if href and rel == "alternate" and not link:
+                        link = href
+                    elif href and (ch.attrib.get("type") or "").startswith("image/") and not img:
+                        img = href
+                elif t in ("summary", "content") and ch.text and not raw_desc:
+                    raw_desc = ch.text
+                elif t in ("published", "updated") and ch.text and not pub:
+                    pub = ch.text.strip()
+            if not img:
+                img = _extract_rss_image(item, raw_desc)
+        else:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            raw_desc = item.findtext("description") or ""
+            pub = (item.findtext("pubDate") or "").strip()
+            # Also check content:encoded for embedded image
+            encoded = ""
+            for ch in item:
+                if isinstance(ch.tag, str) and ch.tag.lower().endswith("encoded") and ch.text:
+                    encoded = ch.text
+                    break
+            img = _extract_rss_image(item, raw_desc + " " + encoded)
+
+        if not title:
+            continue
+        iso_date = ""
+        if pub:
+            try:
+                iso_date = parsedate_to_datetime(pub).isoformat()
+            except Exception:
+                iso_date = pub
+        # Upgrade BBC thumbnail resolution to crisp 640px wide
+        if "ichef.bbci.co.uk" in img:
+            img = re.sub(r"/standard/\d+/", "/standard/640/", img)
+        out.append({
+            "category": cat_label,
+            "topic": "technology" if cat_label == "Tech" else "world",
+            "title": _strip_html_tags(title),
+            "summary": _strip_html_tags(raw_desc)[:220],
+            "url": link,
+            "source": source_name,
+            "published_at": iso_date,
+            "image": img,
+        })
+    return out
+
+
+async def _fetch_og_image_fast(client: httpx.AsyncClient, url: str) -> str:
+    if not url or not url.startswith("http"):
+        return ""
+    try:
+        r = await client.get(url, timeout=2.6)
+        if r.status_code != 200 or not r.text:
+            return ""
+        head = r.text[:28000]
+        m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\'](https?://[^"\']+)["\']', head, re.I)
+        if not m:
+            m = re.search(r'<meta[^>]+content=["\'](https?://[^"\']+)["\'][^>]+property=["\']og:image["\']', head, re.I)
+        if not m:
+            m = re.search(r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\'](https?://[^"\']+)["\']', head, re.I)
+        return html_mod.unescape(m.group(1)) if m else ""
+    except Exception:
+        return ""
+
+
+@app.get("/api/news")
+async def get_live_news(topics: str = "technology,world", lang: str = "en", limit: int = 24, q: str = "", refresh: int = 0) -> dict[str, Any]:
+    """Fetch real-time Technology & World headlines with parallel og:image extraction and 3h caching."""
+    lk = "ar" if (lang or "").lower().startswith("ar") else ("fr" if (lang or "").lower().startswith("fr") else "en")
+    query_clean = (q or "").strip()
+    topic_list = [t.strip().lower() for t in (topics or "technology,world").split(",") if t.strip()]
+    if not topic_list:
+        topic_list = ["technology", "world"]
+    limit = max(1, min(40, int(limit or 24)))
+    cache_key = f"v3:{lk}:{','.join(sorted(topic_list))}:{limit}:{query_clean.lower()}"
+    now = time.time()
+    cached = _NEWS_CACHE.get(cache_key)
+    if not refresh and cached and (now - cached[0]) < _NEWS_CACHE_TTL:
+        return {"ok": True, "live": True, "cached": True, "items": cached[1], "updated_at": cached[0], "next_refresh_at": cached[0] + _NEWS_CACHE_TTL}
+
+    feed_map = _NEWS_FEEDS.get(lk, _NEWS_FEEDS["en"])
+    targets: list[tuple[str, str, str]] = []
+    for t in topic_list:
+        key = "technology" if "tech" in t else "world"
+        targets.extend(feed_map.get(key, []))
+    if query_clean:
+        from urllib.parse import quote_plus
+        g_hl = "ar" if lk == "ar" else ("fr" if lk == "fr" else "en-US")
+        g_gl = "DZ" if lk == "ar" else ("FR" if lk == "fr" else "US")
+        targets = [(f"https://news.google.com/rss/search?q={quote_plus(query_clean)}&hl={g_hl}&gl={g_gl}&ceid={g_gl}:{lk}", "Google News", "Search")] + targets[:2]
+    if not targets:
+        targets = feed_map.get("technology", []) + feed_map.get("world", [])
+
+    async def _grab(client: httpx.AsyncClient, url: str, src: str, cat: str) -> list[dict[str, Any]]:
+        try:
+            r = await client.get(url)
+            if r.status_code != 200 or not r.content:
+                return []
+            return _parse_feed_items(r.content, src, cat, limit_per_feed=6)
+        except Exception:
+            return []
+
+    items: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(10.0, connect=5.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; GenisiNews/2.0)"},
+        ) as client:
+            batches = await asyncio.gather(*[_grab(client, u, s, c) for (u, s, c) in targets], return_exceptions=True)
+            lists = [b for b in batches if isinstance(b, list) and b]
+            # Prefer items WITH real photos first while interleaving sources
+            lists_with_img = [[x for x in lst if x.get("image")] + [x for x in lst if not x.get("image")] for lst in lists]
+            max_len = max((len(lst) for lst in lists_with_img), default=0)
+            for idx in range(max_len):
+                for lst in lists_with_img:
+                    if idx < len(lst):
+                        entry = lst[idx]
+                        key = entry["title"].lower()
+                        if key not in seen_titles:
+                            seen_titles.add(key)
+                            items.append(entry)
+                        if len(items) >= limit:
+                            break
+                if len(items) >= limit:
+                    break
+    except Exception:
+        pass
+
+    # Parallel sub-second og:image extraction for any article missing an RSS photo
+    missing = [it for it in items if not it.get("image") and it.get("url")]
+    if missing:
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(3.0, connect=1.8),
+                follow_redirects=True,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; GenisiNews/3.0)"},
+            ) as img_client:
+                resolved = await asyncio.gather(*[_fetch_og_image_fast(img_client, it["url"]) for it in missing[:12]], return_exceptions=True)
+                for it, img_url in zip(missing[:12], resolved):
+                    if isinstance(img_url, str) and img_url.startswith("http"):
+                        it["image"] = img_url
+        except Exception:
+            pass
+
+    if items:
+        _NEWS_CACHE[cache_key] = (now, items)
+    return {"ok": True, "live": bool(items), "cached": False, "items": items, "updated_at": now, "next_refresh_at": now + _NEWS_CACHE_TTL}
+
+
+# ---------------------------------------------------------------------------
+# Hugging Face Dataset + Local Disk Persistent Chat Sync (/api/chats)
+# ---------------------------------------------------------------------------
+_CHATS_STORE_PATH = Path("/app/data/chats.json")
+_CHATS_LOCK = threading.Lock()
+_HF_CHATS_REPO = (os.environ.get("HF_CHATS_REPO") or "").strip()
+_HF_CHATS_TOKEN = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN") or "").strip()
+_HF_CHATS_FILE = "genisi_chats.json"
+
+
+def _hf_sync_enabled() -> bool:
+    return bool(_HF_CHATS_REPO and _HF_CHATS_TOKEN)
+
+
+def _strip_heavy_chat_media(chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cleaned: list[dict[str, Any]] = []
+    for c in chats[:200]:
+        if not isinstance(c, dict) or not c.get("id"):
+            continue
+        msgs_out = []
+        for msg in (c.get("messages") or [])[-120:]:
+            if not isinstance(msg, dict):
+                continue
+            mc = dict(msg)
+            if isinstance(mc.get("atts"), list):
+                mc["atts"] = [
+                    {k: v for k, v in a.items() if not (k == "dataUrl" and isinstance(v, str) and len(v) > 2000)}
+                    for a in mc["atts"] if isinstance(a, dict)
+                ]
+            if isinstance(mc.get("media"), list):
+                mc["media"] = [
+                    {k: v for k, v in mm.items() if not (k == "url" and isinstance(v, str) and v.startswith("data:") and len(v) > 250000)}
+                    for mm in mc["media"] if isinstance(mm, dict)
+                ]
+            msgs_out.append(mc)
+        cc = dict(c)
+        cc["messages"] = msgs_out
+        cleaned.append(cc)
+    return cleaned
+
+
+def _hf_download_chats() -> list[dict[str, Any]]:
+    if not _hf_sync_enabled():
+        return []
+    try:
+        from huggingface_hub import hf_hub_download
+        fp = hf_hub_download(
+            repo_id=_HF_CHATS_REPO,
+            filename=_HF_CHATS_FILE,
+            repo_type="dataset",
+            token=_HF_CHATS_TOKEN,
+        )
+        data = json.loads(Path(fp).read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception as exc:
+        logger.warning("HF chats download skipped: %s", exc)
+        return []
+
+
+def _hf_upload_chats(chats: list[dict[str, Any]]) -> bool:
+    if not _hf_sync_enabled():
+        return False
+    try:
+        from huggingface_hub import HfApi
+        payload = json.dumps(chats, ensure_ascii=False).encode("utf-8")
+        api = HfApi(token=_HF_CHATS_TOKEN)
+        api.upload_file(
+            path_or_fileobj=payload,
+            path_in_repo=_HF_CHATS_FILE,
+            repo_id=_HF_CHATS_REPO,
+            repo_type="dataset",
+            commit_message="Sync Genisi chats",
+        )
+        return True
+    except Exception as exc:
+        logger.warning("HF chats upload failed: %s", exc)
+        return False
+
+
+def _read_local_chats() -> list[dict[str, Any]]:
+    if _CHATS_STORE_PATH.exists():
+        try:
+            d = json.loads(_CHATS_STORE_PATH.read_text(encoding="utf-8"))
+            if isinstance(d, list):
+                return d
+        except Exception:
+            pass
+    return []
+
+
+def _write_local_chats(chats: list[dict[str, Any]]) -> None:
+    try:
+        _CHATS_STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _CHATS_STORE_PATH.write_text(json.dumps(chats, ensure_ascii=False), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("Local chats write failed: %s", exc)
+
+
+@app.get("/api/chats")
+async def list_saved_chats() -> dict[str, Any]:
+    with _CHATS_LOCK:
+        local = _read_local_chats()
+    if not local and _hf_sync_enabled():
+        remote = await asyncio.to_thread(_hf_download_chats)
+        if remote:
+            with _CHATS_LOCK:
+                _write_local_chats(remote)
+            return {"ok": True, "chats": remote, "hf_sync": True, "source": "huggingface"}
+    return {"ok": True, "chats": local, "hf_sync": _hf_sync_enabled(), "source": "local"}
+
+
+@app.post("/api/chats")
+async def save_saved_chats(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    incoming = payload.get("chats")
+    if not isinstance(incoming, list):
+        raise HTTPException(422, "chats list is required")
+    cleaned = _strip_heavy_chat_media(incoming)
+    with _CHATS_LOCK:
+        existing = _read_local_chats()
+        by_id: dict[str, dict[str, Any]] = {str(c["id"]): c for c in existing if isinstance(c, dict) and c.get("id")}
+        for c in cleaned:
+            cid = str(c["id"])
+            old = by_id.get(cid)
+            if not old or (c.get("updatedAt") or c.get("ts") or 0) >= (old.get("updatedAt") or old.get("ts") or 0):
+                by_id[cid] = c
+        merged = sorted(by_id.values(), key=lambda x: x.get("updatedAt") or x.get("ts") or 0, reverse=True)[:200]
+        _write_local_chats(merged)
+
+    if _hf_sync_enabled():
+        asyncio.create_task(asyncio.to_thread(_hf_upload_chats, merged))
+    return {"ok": True, "count": len(merged), "hf_sync": _hf_sync_enabled()}
+
+
+@app.delete("/api/chats/{chat_id}")
+async def delete_saved_chat(chat_id: str) -> dict[str, Any]:
+    with _CHATS_LOCK:
+        existing = _read_local_chats()
+        merged = [c for c in existing if str(c.get("id")) != str(chat_id)]
+        _write_local_chats(merged)
+    if _hf_sync_enabled():
+        asyncio.create_task(asyncio.to_thread(_hf_upload_chats, merged))
+    return {"ok": True, "count": len(merged), "hf_sync": _hf_sync_enabled()}
+
+
+from app.docforge_api import router as docforge_router
+app.include_router(docforge_router)
+
+from app.deep_research_api import router as deep_research_router
+app.include_router(deep_research_router)
+
+@app.get("/favicon.ico")
+def favicon() -> FileResponse:
+    icon = Path(__file__).resolve().parent.parent / "static" / "genisi-icon.png"
+    return FileResponse(icon, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/{asset_path:path}")
+def next_export_file(asset_path: str) -> FileResponse:
+    """Serve static-export files and extensionless Next.js routes safely."""
+    if asset_path.startswith("api/") or asset_path == "api":
+        raise HTTPException(404, "Not found")
+    root = (Path(__file__).resolve().parent.parent / "web" / "build").resolve()
+    target = (root / asset_path).resolve()
+    if not target.is_relative_to(root):
+        raise HTTPException(404, "Not found")
+    if not target.is_file() and Path(asset_path).suffix == "":
+        route_html = (root / f"{asset_path}.html").resolve()
+        if route_html.is_relative_to(root) and route_html.is_file():
+            target = route_html
+        else:
+            route_index = (root / asset_path / "index.html").resolve()
+            if route_index.is_relative_to(root) and route_index.is_file():
+                target = route_index
+    if not target.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(target, headers={"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+
+# ---------------- Share Links & Real Notebooks (NotebookLM-style) ----------------
+_SHARE_STORE_PATH = Path("/app/data/shared_items.json")
+_NB_STORE_PATH = Path("/app/data/notebooks.json")
+_EXTRA_STORE_LOCK = threading.Lock()
+
