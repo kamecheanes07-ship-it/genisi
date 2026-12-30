@@ -1,0 +1,16 @@
+{
+  "name": "Genisi AI",
+  "short_name": "Genisi",
+  "description": "Genisi AI — Chat, Live Voice, Images, Music & Labs Video Studio",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#131314",
+  "theme_color": "#4a6cf0",
+  "icons": [
+    {
+      "src": "/static/genisi-auth-art.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}

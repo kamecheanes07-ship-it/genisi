@@ -574,7 +574,7 @@ class GenisiMediaVoiceMusicTests(unittest.TestCase):
     def test_zero_proxies_mobile_responsiveness_and_speaking_mode_addbubble_fix(self) -> None:
         html = (REPO_ROOT / "static" / "index.html").read_text(encoding="utf-8")
 
-        # 1) Zero external proxies anywhere in static/index.html (especially AnesKAM's proxy)
+        # 1) Zero external proxies anywhere in static/index.html (especially AnesNT2026's proxy)
         for banned in (
             "aneskam",
             "allorigins",
