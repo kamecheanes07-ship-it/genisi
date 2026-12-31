@@ -1607,6 +1607,104 @@ async def _qwen_sse_events(upstream: Any, *, keepalive_interval: float = 15.0, i
                 await pending
 
 
+def _backoff_delay(attempt: int) -> float:
+    """Exponential backoff with jitter: ~0.4s, 0.8s, 1.6s (capped at 2s)."""
+    return min(2.0, 0.4 * (2 ** attempt)) + random.uniform(0.0, 0.25)
+
+
+async def _retrying_sse_stream(
+    client: httpx.AsyncClient,
+    call_url: str,
+    event_id: str,
+    space_url: str,
+    *,
+    timeout: float = 180.0,
+    max_attempts: int = 3,
+    idle_limit: float = 165.0,
+):
+    """Stream a Gradio SSE event with retry + mid-stream reconnect.
+
+    Free HF Spaces are flaky: a 5xx, a dropped connection, or an idle hang can
+    abort the GET mid-stream. This wrapper:
+      * retries transient 5xx/408/429 and network/timeout errors with backoff;
+      * reconnects to the SAME event_id if the stream ends before a 'complete'
+        frame (Gradio event IDs are re-GET-able), preserving already-emitted text
+        because the extraction functions are cumulative;
+      * raises ModelUpstreamError('content_violation') on content-policy refusals
+        (no point retrying);
+      * fails fast on non-retryable 4xx client errors.
+
+    Yields (event, raw_data, block) triples like _qwen_sse_events. Only
+    'generating', 'complete', and None (keepalive) are yielded to the caller;
+    transient 'error' frames are retried internally.
+    """
+    stream_url = f"{call_url}/{event_id}"
+    last_exc: Exception | None = None
+    for attempt in range(max_attempts):
+        got_complete = False
+        try:
+            async with client.stream(
+                "GET", stream_url,
+                headers=_hf_space_headers(space_url, accept="text/event-stream"),
+                timeout=timeout,
+            ) as upstream:
+                if upstream.status_code >= 400:
+                    status = upstream.status_code
+                    # Non-retryable client errors (4xx except 408/429): fail fast.
+                    if status < 500 and status not in {408, 429}:
+                        raise ModelUpstreamError("stream", status, upstream.headers.get("retry-after"))
+                    last_exc = ModelUpstreamError("stream", status, upstream.headers.get("retry-after"))
+                    if attempt + 1 < max_attempts:
+                        await asyncio.sleep(_backoff_delay(attempt))
+                        continue
+                    raise last_exc
+                async with aclosing(_qwen_sse_events(upstream, idle_limit=idle_limit)) as events:
+                    async for item in events:
+                        if item is None:
+                            yield None
+                            continue
+                        event, raw_data, block = item
+                        if event == "complete":
+                            got_complete = True
+                            yield event, raw_data, block
+                            return
+                        if event == "error":
+                            if _is_content_violation(raw_data):
+                                raise ModelUpstreamError("content_violation")
+                            # Transient upstream error frame: retry the stream.
+                            last_exc = ModelUpstreamError("stream")
+                            if attempt + 1 < max_attempts:
+                                await asyncio.sleep(_backoff_delay(attempt))
+                                break
+                            raise last_exc
+                        yield event, raw_data, block
+            # Stream ended without a 'complete' frame → dropped mid-way. Reconnect.
+            if got_complete:
+                return
+            if attempt + 1 < max_attempts:
+                last_exc = ModelUpstreamError("stream")
+                await asyncio.sleep(_backoff_delay(attempt))
+                continue
+            raise last_exc or ModelUpstreamError("stream")
+        except ModelUpstreamError as exc:
+            # content_violation and non-retryable 4xx client errors are never retried.
+            if exc.stage == "content_violation":
+                raise
+            if exc.status is not None and exc.status < 500 and exc.status not in {408, 429}:
+                raise
+            last_exc = exc
+            if attempt + 1 < max_attempts:
+                await asyncio.sleep(_backoff_delay(attempt))
+                continue
+            raise
+        except (httpx.TimeoutException, TimeoutError, httpx.RequestError) as exc:
+            last_exc = ModelUpstreamError("stream")
+            if attempt + 1 < max_attempts:
+                await asyncio.sleep(_backoff_delay(attempt))
+                continue
+            raise last_exc from exc
+    raise last_exc or ModelUpstreamError("stream")
+
 
 def _has_vision_attachment(data: list[Any]) -> bool:
     """Return True when image (data[2]) or video (data[3]) is attached without audio (data[1])."""
@@ -1831,54 +1929,44 @@ async def _stream_minicpm_as_atlas(client: httpx.AsyncClient, data: list[Any]):
         latest_json = ""
         try:
             call_url, event_id, clean_hist = await _start_minicpm_call(client, data, model_name=candidate_model)
-            async with client.stream(
-                "GET", f"{call_url}/{event_id}",
-                headers=_hf_space_headers(MINICPM_VISION_SPACE_URL, accept="text/event-stream"), timeout=180.0,
-            ) as upstream:
-                if upstream.status_code >= 400:
-                    raise ModelUpstreamError("stream", upstream.status_code, upstream.headers.get("retry-after"))
-                async with aclosing(_qwen_sse_events(upstream)) as events:
-                    async for item in events:
-                        if item is None:
-                            yield b": keepalive\n\n"
-                            continue
-                        event, raw_data, _ = item
-                        if event == "error":
-                            logger.warning("minicpm_sse_error model=%s raw=%s", candidate_model, (raw_data or "")[:400])
-                            print(f"[Genisi] minicpm_sse_error ({candidate_model}): {(raw_data or '')[:400]}", flush=True)
-                            print(f"model_gateway_detail model=Aether({candidate_model}) reason=stream_ended_without_complete latest_len={len(latest)}", flush=True)
-                            if _is_content_violation(raw_data):
-                                # Content-policy refusal recurs on any model variant; stop trying.
-                                raise ModelUpstreamError("content_violation")
-                        raise ModelUpstreamError("stream")
-                        if event not in {"generating", "complete"}:
-                            continue
-                        extracted = ""
-                        if raw_data and raw_data != "null":
-                            with suppress(ValueError, TypeError):
-                                extracted = _extract_minicpm_text(json.loads(raw_data))
-                        if extracted:
-                            emitted_text = True
-                            out_hist = [
-                                *clean_hist,
-                                {"role": "user", "content": user_text},
-                                {"role": "assistant", "content": extracted},
-                            ]
-                            latest_json = json.dumps([None, None, None, None, out_hist], ensure_ascii=False)
-                        if event == "generating":
-                            if extracted:
-                                yield f"event: generating\ndata: {latest_json}\n\n".encode("utf-8")
-                        elif emitted_text:
-                            yield f"event: complete\ndata: {latest_json}\n\n".encode("utf-8")
-                            return
-                        else:
-                            raise ModelUpstreamError("protocol")
-                raise ModelUpstreamError("stream")
+            async for item in _retrying_sse_stream(
+                client, call_url, event_id, MINICPM_VISION_SPACE_URL,
+                timeout=180.0,
+            ):
+                if item is None:
+                    yield b": keepalive\n\n"
+                    continue
+                event, raw_data, _ = item
+                if event not in {"generating", "complete"}:
+                    continue
+                extracted = ""
+                if raw_data and raw_data != "null":
+                    with suppress(ValueError, TypeError):
+                        extracted = _extract_minicpm_text(json.loads(raw_data))
+                if extracted:
+                    emitted_text = True
+                    out_hist = [
+                        *clean_hist,
+                        {"role": "user", "content": user_text},
+                        {"role": "assistant", "content": extracted},
+                    ]
+                    latest_json = json.dumps([None, None, None, None, out_hist], ensure_ascii=False)
+                if event == "generating":
+                    if extracted:
+                        yield f"event: generating\ndata: {latest_json}\n\n".encode("utf-8")
+                elif emitted_text:
+                    yield f"event: complete\ndata: {latest_json}\n\n".encode("utf-8")
+                    return
+                else:
+                    raise ModelUpstreamError("protocol")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             last_err = exc
             if emitted_text:
+                raise
+            # Content-policy refusal recurs on any model variant; stop trying.
+            if isinstance(exc, ModelUpstreamError) and exc.stage == "content_violation":
                 raise
             print(f"[Genisi] minicpm fallback after {candidate_model}: {type(exc).__name__}", flush=True)
             continue
@@ -2093,43 +2181,29 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
                         if sp_idx + 1 < len(space_candidates):
                             continue
                         raise _exc
-                async with client.stream(
-                    "GET", f"{call_url}/{event_id}",
-                    headers=_hf_space_headers(space_url, accept="text/event-stream"), timeout=180.0,
-                ) as upstream:
-                    if upstream.status_code >= 400:
-                        raise ModelUpstreamError("stream", upstream.status_code, upstream.headers.get("retry-after"))
-                    async with aclosing(_qwen_sse_events(upstream)) as events:
-                        async for item in events:
-                            if item is None:
-                                yield b": keepalive\n\n"
-                                continue
-                            event, raw_data, block = item
-                            if event == "error":
-                                logger.warning("qwen_sse_error raw=%s", (raw_data or "")[:400])
-                                print(f"[Genisi] qwen_sse_error: {(raw_data or '')[:400]}", flush=True)
-                                if _is_content_violation(raw_data):
-                                    raise ModelUpstreamError("content_violation")
-                                raise ModelUpstreamError("stream")
-                            if event not in {"generating", "complete"}:
-                                continue
-                            extracted = None
-                            if raw_data and raw_data != "null":
-                                with suppress(ValueError, TypeError):
-                                    extracted = _extract_qwen_assistant_text(json.loads(raw_data))
-                            if extracted:
-                                emitted_text = True
-                                latest_data = json.dumps(json.loads(raw_data), ensure_ascii=False)
-                            if event == "generating":
-                                if extracted:
-                                    yield (block + "\n\n").encode("utf-8")
-                            elif emitted_text:
-                                # Some Gradio versions send an empty completion after a final generating frame.
-                                yield f"event: complete\ndata: {latest_data}\n\n".encode("utf-8")
-                                return
-                            else:
-                                raise ModelUpstreamError("protocol")
-                    raise ModelUpstreamError("stream")
+                async for item in _retrying_sse_stream(client, call_url, event_id, space_url, timeout=180.0):
+                    if item is None:
+                        yield b": keepalive\n\n"
+                        continue
+                    event, raw_data, block = item
+                    if event not in {"generating", "complete"}:
+                        continue
+                    extracted = None
+                    if raw_data and raw_data != "null":
+                        with suppress(ValueError, TypeError):
+                            extracted = _extract_qwen_assistant_text(json.loads(raw_data))
+                    if extracted:
+                        emitted_text = True
+                        latest_data = json.dumps(json.loads(raw_data), ensure_ascii=False)
+                    if event == "generating":
+                        if extracted:
+                            yield (block + "\n\n").encode("utf-8")
+                    elif emitted_text:
+                        # Some Gradio versions send an empty completion after a final generating frame.
+                        yield f"event: complete\ndata: {latest_data}\n\n".encode("utf-8")
+                        return
+                    else:
+                        raise ModelUpstreamError("protocol")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -2808,51 +2882,39 @@ async def aether_model_stream(request: Request, payload: dict[str, Any] = Body(.
                         is_arabic=is_ar,
                         model_name=candidate_model,
                     )
-                    async with client.stream(
-                        "GET",
-                        f"{call_url}/{event_id}",
-                        headers=_hf_space_headers(AETHER_SPACE_URL, accept="text/event-stream"),
-                        timeout=240.0,
-                    ) as upstream:
-                        if upstream.status_code >= 400:
-                            raise ModelUpstreamError("stream", upstream.status_code, upstream.headers.get("retry-after"))
-                        async with aclosing(_qwen_sse_events(upstream, idle_limit=220.0)) as events:
-                            async for item in events:
-                                if item is None:
-                                    yield b": keepalive\n\n"
-                                    continue
-                                event, raw_data, _ = item
-                                if event == "error":
-                                    err_str = str(raw_data or "")
-                                    print(f"model_gateway_detail model=Aether({candidate_model}) event=error data={err_str[:500]}", flush=True)
-                                    if _is_content_violation(err_str):
-                                        msg = "رفض خادم قراءة الصور (MiniCPM-V 4.7) معالجة هذه الصورة أو الرسالة بسبب فلتر المحتوى الخاص به. جرّب صورة أو صياغة أخرى."
-                                        yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n".encode("utf-8")
-                                        return
-                                    raise ModelUpstreamError("stream")
-                                if event not in {"generating", "complete"}:
-                                    continue
-                                txt = _extract_aether_text(raw_data, force_arabic=is_ar)
-                                if txt is not None:
-                                    if txt.startswith("Error:"):
-                                        raise ModelUpstreamError("provider")
-                                    if txt != latest:
-                                        latest = txt
-                                        frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
-                                        yield f"event: generating\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n".encode("utf-8")
-                                if event == "complete":
-                                    if not latest.strip():
-                                        raise ModelUpstreamError("protocol")
-                                    final_frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
-                                    yield f"event: complete\ndata: {json.dumps(final_frame, ensure_ascii=False)}\n\n".encode("utf-8")
-                                    return
-                        raise ModelUpstreamError("stream")
+                    async for item in _retrying_sse_stream(
+                        client, call_url, event_id, AETHER_SPACE_URL,
+                        timeout=240.0, idle_limit=220.0,
+                    ):
+                        if item is None:
+                            yield b": keepalive\n\n"
+                            continue
+                        event, raw_data, _ = item
+                        if event not in {"generating", "complete"}:
+                            continue
+                        txt = _extract_aether_text(raw_data, force_arabic=is_ar)
+                        if txt is not None:
+                            if txt.startswith("Error:"):
+                                raise ModelUpstreamError("provider")
+                            if txt != latest:
+                                latest = txt
+                                frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
+                                yield f"event: generating\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n".encode("utf-8")
+                        if event == "complete":
+                            if not latest.strip():
+                                raise ModelUpstreamError("protocol")
+                            final_frame = [None, None, None, None, [{"role": "user", "content": user_prompt}, {"role": "assistant", "content": latest}]]
+                            yield f"event: complete\ndata: {json.dumps(final_frame, ensure_ascii=False)}\n\n".encode("utf-8")
+                            return
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 last_exc = exc
                 _log_model_error(f"Aether({candidate_model})", exc)
                 if latest.strip():
+                    break
+                # Content-policy refusal recurs on any model variant; stop trying.
+                if isinstance(exc, ModelUpstreamError) and exc.stage == "content_violation":
                     break
                 continue
         msg = _model_error_message("Aether", last_exc or ModelUpstreamError("stream"))
