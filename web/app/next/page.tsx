@@ -127,6 +127,17 @@ function b64ToBytes(b64: string): Uint8Array {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
 }
+// Upstream Spaces sometimes leak a raw English content-policy refusal
+// ("Violation content", "content policy", ...). Replace it with a friendly
+// Arabic message instead of showing the raw provider text to the user.
+const VIOLATION_KEYWORDS = ['violation', 'content policy', 'content-policy', 'safety', 'flagged', 'prohibited', 'policy'];
+function sanitizeErrorMessage(msg: string): string {
+  const low = msg.toLowerCase();
+  if (VIOLATION_KEYWORDS.some((k) => low.includes(k))) {
+    return 'اعتذر، رفض النموذج معالجة هذا الطلب لأنه قد يحتوي على محتوى غير مسموح به حسب سياسة الخدمة. يمكنك إعادة صياغة السؤال أو إرسال طلب آخر.';
+  }
+  return msg;
+}
 function classifyFile(file: File): Attachment['kind'] {
   if (file.type.startsWith('image/')) return 'image';
   if (file.type.startsWith('audio/')) return 'audio';
@@ -439,7 +450,7 @@ export default function Home() {
           for (const line of block.replace(/\r/g, '').split('\n')) { if (line.startsWith('event:')) eventName = line.slice(6).trim(); else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim()); }
           if (!dataLines.length) return;
           const raw = dataLines.join('\n');
-          if (eventName === 'error') { let detail = 'خدمة النموذج غير متاحة حالياً.'; try { detail = JSON.parse(raw).message || detail; } catch { /* keep generic */ } throw new Error(detail); }
+          if (eventName === 'error') { let detail = 'خدمة النموذج غير متاحة حالياً.'; try { detail = JSON.parse(raw).message || detail; } catch { /* keep generic */ } throw new Error(sanitizeErrorMessage(detail)); }
           if (eventName === 'complete' || eventName === 'generating') {
             let parsed: any; try { parsed = JSON.parse(raw); } catch { return; }
             const text = resultText(parsed); if (text !== null) appendAnswer(text);
@@ -461,7 +472,7 @@ export default function Home() {
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') { setStatus('تم إيقاف التوليد.'); }
       else {
-        const detail = error instanceof Error ? error.message : 'حدث خطأ غير متوقع.';
+        const detail = sanitizeErrorMessage(error instanceof Error ? error.message : 'حدث خطأ غير متوقع.');
         setStatus(detail);
         dropEmptyAssistant();
       }

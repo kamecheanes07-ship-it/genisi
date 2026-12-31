@@ -432,6 +432,10 @@ async def chat_stream(request: Request) -> StreamingResponse:
                 yield sse_event(event)
         except Exception as exc:
             safe_message = str(exc).replace("\n", " ")[:500]
+            if _is_content_violation(safe_message):
+                safe_message = _content_violation_message()
+            elif exc.__class__.__name__ == "HTTPException" and exc.detail:
+                safe_message = str(exc.detail).replace("\n", " ")[:500]
             yield sse_event({"type": "error", "content": safe_message or "تعذر إكمال الطلب."})
         yield b"data: [DONE]\n\n"
 
@@ -1341,6 +1345,8 @@ def _retry_after_hint(value: str | None) -> str:
 
 def _model_error_message(model: str, exc: Exception) -> str:
     if isinstance(exc, ModelUpstreamError):
+        if exc.stage == "content_violation":
+            return _content_violation_message()
         if exc.status == 429:
             return f"خدمة {model} رفضت الطلب مؤقتاً بسبب حد الطلبات (HTTP 429)." + _retry_after_hint(exc.retry_after)
         if exc.status is not None:
@@ -1352,6 +1358,27 @@ def _model_error_message(model: str, exc: Exception) -> str:
     if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
         return f"انتهت مهلة الاتصال بخدمة {model}. حاول لاحقاً."
     return f"تعذر الاتصال بخدمة {model}. تحقق من اتصال الخادم وحاول لاحقاً."
+
+
+# Keywords the upstream Spaces use to signal a content-policy / safety refusal.
+_CONTENT_VIOLATION_KEYWORDS = (
+    "violation", "content policy", "content_policy", "content-policy",
+    "safety", "flagged", "prohibited", "blocked", "policy",
+)
+
+
+def _is_content_violation(text: str | None) -> bool:
+    if not text:
+        return False
+    low = text.lower()
+    return any(k in low for k in _CONTENT_VIOLATION_KEYWORDS)
+
+
+def _content_violation_message() -> str:
+    return (
+        "اعتذر، رفض النموذج معالجة هذا الطلب لأنه قد يحتوي على محتوى غير مسموح به "
+        "حسب سياسة الخدمة. يمكنك إعادة صياغة السؤال أو إرسال طلب آخر."
+    )
 
 
 def _log_model_error(model: str, exc: Exception) -> None:
@@ -2078,6 +2105,8 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
                             if event == "error":
                                 logger.warning("qwen_sse_error raw=%s", (raw_data or "")[:400])
                                 print(f"[Genisi] qwen_sse_error: {(raw_data or '')[:400]}", flush=True)
+                                if _is_content_violation(raw_data):
+                                    raise ModelUpstreamError("content_violation")
                                 raise ModelUpstreamError("stream")
                             if event not in {"generating", "complete"}:
                                 continue
@@ -2102,41 +2131,47 @@ async def qwen_model_stream(request: Request, payload: dict[str, Any] = Body(...
             raise
         except Exception as exc:
             _log_model_error("Atlas", exc)
-            # Automatic failover: Genisi 5 Aether takes over with automatic thinking/retry
-            try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as fb_client:
-                    full_prompt, pairs, _ = _aether_gradio_payload(payload)
-                    fb_prompt = (
-                        "Think step by step carefully before answering. "
-                        "(Auto-failover from Genisi 4 Atlas to Genisi 5 Aether)\n\n"
-                        + full_prompt
-                    )
-                    call_url, event_id = await _start_aether_gradio_call(fb_client, fb_prompt, pairs, is_arabic=_has_arabic(fb_prompt))
-                    async with fb_client.stream(
-                        "GET", f"{call_url}/{event_id}",
-                        headers=_hf_space_headers(AETHER_SPACE_URL, accept="text/event-stream"), timeout=180.0,
-                    ) as fb_upstream:
-                        if fb_upstream.status_code < 400:
-                            async with aclosing(_qwen_sse_events(fb_upstream)) as fb_events:
-                                fb_emitted = False
-                                fb_latest = ""
-                                async for fb_item in fb_events:
-                                    if fb_item is None:
-                                        yield b": keepalive\n\n"
-                                        continue
-                                    fb_ev, fb_raw, fb_block = fb_item
-                                    if fb_ev in {"generating", "complete"} and fb_raw and fb_raw != "null":
-                                        fb_txt = _extract_aether_text(fb_raw, force_arabic=_has_arabic(fb_prompt))
-                                        if fb_txt:
-                                            fb_emitted = True
-                                            fb_latest = json.dumps([[{"role": "assistant", "content": fb_txt}]], ensure_ascii=False)
-                                    if fb_ev == "generating" and fb_emitted:
-                                        yield f"event: generating\ndata: {fb_latest}\n\n".encode("utf-8")
-                                    elif fb_ev == "complete" and fb_emitted:
-                                        yield f"event: complete\ndata: {fb_latest}\n\n".encode("utf-8")
-                                        return
-            except Exception as fb_exc:
-                _log_model_error("Aether-Failover", fb_exc)
+            # Content-policy refusals will recur on the same prompt for any model,
+            # so skip the Aether failover and surface a friendly message directly.
+            is_content_refusal = (
+                isinstance(exc, ModelUpstreamError) and exc.stage == "content_violation"
+            )
+            if not is_content_refusal:
+                # Automatic failover: Genisi 5 Aether takes over with automatic thinking/retry
+                try:
+                    async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as fb_client:
+                        full_prompt, pairs, _ = _aether_gradio_payload(payload)
+                        fb_prompt = (
+                            "Think step by step carefully before answering. "
+                            "(Auto-failover from Genisi 4 Atlas to Genisi 5 Aether)\n\n"
+                            + full_prompt
+                        )
+                        call_url, event_id = await _start_aether_gradio_call(fb_client, fb_prompt, pairs, is_arabic=_has_arabic(fb_prompt))
+                        async with fb_client.stream(
+                            "GET", f"{call_url}/{event_id}",
+                            headers=_hf_space_headers(AETHER_SPACE_URL, accept="text/event-stream"), timeout=180.0,
+                        ) as fb_upstream:
+                            if fb_upstream.status_code < 400:
+                                async with aclosing(_qwen_sse_events(fb_upstream)) as fb_events:
+                                    fb_emitted = False
+                                    fb_latest = ""
+                                    async for fb_item in fb_events:
+                                        if fb_item is None:
+                                            yield b": keepalive\n\n"
+                                            continue
+                                        fb_ev, fb_raw, fb_block = fb_item
+                                        if fb_ev in {"generating", "complete"} and fb_raw and fb_raw != "null":
+                                            fb_txt = _extract_aether_text(fb_raw, force_arabic=_has_arabic(fb_prompt))
+                                            if fb_txt:
+                                                fb_emitted = True
+                                                fb_latest = json.dumps([[{"role": "assistant", "content": fb_txt}]], ensure_ascii=False)
+                                        if fb_ev == "generating" and fb_emitted:
+                                            yield f"event: generating\ndata: {fb_latest}\n\n".encode("utf-8")
+                                        elif fb_ev == "complete" and fb_emitted:
+                                            yield f"event: complete\ndata: {fb_latest}\n\n".encode("utf-8")
+                                            return
+                except Exception as fb_exc:
+                    _log_model_error("Aether-Failover", fb_exc)
             message = _model_error_message("Atlas", exc)
             yield f"event: error\ndata: {json.dumps({'message': message}, ensure_ascii=False)}\n\n".encode("utf-8")
 
@@ -2183,6 +2218,8 @@ async def qwen_model_once(request: Request, payload: dict[str, Any] = Body(...))
                         event, raw_data, _ = item
                         if event == "error":
                             print(f"model_gateway_detail model=Aether(once) event=error data={str(raw_data)[:500]}", flush=True)
+                            if _is_content_violation(raw_data):
+                                raise ModelUpstreamError("content_violation")
                             raise ModelUpstreamError("stream")
                         if event not in {"generating", "complete"}:
                             continue
