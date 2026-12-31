@@ -1847,6 +1847,9 @@ async def _stream_minicpm_as_atlas(client: httpx.AsyncClient, data: list[Any]):
                             logger.warning("minicpm_sse_error model=%s raw=%s", candidate_model, (raw_data or "")[:400])
                             print(f"[Genisi] minicpm_sse_error ({candidate_model}): {(raw_data or '')[:400]}", flush=True)
                             print(f"model_gateway_detail model=Aether({candidate_model}) reason=stream_ended_without_complete latest_len={len(latest)}", flush=True)
+                            if _is_content_violation(raw_data):
+                                # Content-policy refusal recurs on any model variant; stop trying.
+                                raise ModelUpstreamError("content_violation")
                         raise ModelUpstreamError("stream")
                         if event not in {"generating", "complete"}:
                             continue
@@ -2731,7 +2734,7 @@ async def _minicpm_vision_fallback_sse(
                             event, raw_data, _ = item
                             if event == "error":
                                 err_str = str(raw_data or "")
-                                if "content_policy_violation" in err_str:
+                                if _is_content_violation(err_str):
                                     msg = "توقف Gemma مؤقتاً، ورفض MiniCPM-V 4.7 معالجة المحتوى بسبب فلتر المحتوى الخاص به."
                                     yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n".encode("utf-8")
                                     return
@@ -2822,7 +2825,7 @@ async def aether_model_stream(request: Request, payload: dict[str, Any] = Body(.
                                 if event == "error":
                                     err_str = str(raw_data or "")
                                     print(f"model_gateway_detail model=Aether({candidate_model}) event=error data={err_str[:500]}", flush=True)
-                                    if "content_policy_violation" in err_str:
+                                    if _is_content_violation(err_str):
                                         msg = "رفض خادم قراءة الصور (MiniCPM-V 4.7) معالجة هذه الصورة أو الرسالة بسبب فلتر المحتوى الخاص به. جرّب صورة أو صياغة أخرى."
                                         yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n".encode("utf-8")
                                         return
@@ -2896,6 +2899,8 @@ async def aether_model_once(request: Request, payload: dict[str, Any] = Body(...
                             continue
                         event, raw_data, _ = item
                         if event == "error":
+                            if _is_content_violation(raw_data):
+                                raise ModelUpstreamError("content_violation")
                             raise ModelUpstreamError("stream")
                         if event not in {"generating", "complete"}:
                             continue
