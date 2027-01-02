@@ -5342,6 +5342,62 @@ async def get_live_news(topics: str = "technology,world", lang: str = "en", limi
     return {"ok": True, "live": bool(items), "cached": False, "items": items, "updated_at": now, "next_refresh_at": now + _NEWS_CACHE_TTL}
 
 
+# ─── Alphabet-parallel news search for the Explore view ────────────────────
+# On opening Explore, the frontend fires ONE request that searches every letter
+# of every alphabet (Arabic أ–ي, English A–Z, French A–Z) simultaneously, all
+# in parallel at the same moment, and returns the results grouped by
+# (language, letter) so the UI can render an ordered, organized grid.
+_ALPHABET_CHARS: dict[str, list[str]] = {
+    "ar": ["أ", "ب", "ت", "ث", "ج", "ح", "خ", "د", "ذ", "ر", "ز", "س", "ش", "ص", "ض", "ط", "ظ", "ع", "غ", "ف", "ق", "ك", "ل", "م", "ن", "ه", "و", "ي"],
+    "en": list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+    "fr": list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+}
+_ALPHABET_UA = "Mozilla/5.0 (compatible; GenisiAlphabet/1.0)"
+
+
+@app.get("/api/news/alphabet")
+async def alphabet_news(langs: str = "ar,en,fr", limit: int = 12) -> dict[str, Any]:
+    """Search news for every letter of each alphabet, all in parallel at once.
+
+    Returns a list of {lang, letter, items:[...]} groups, ordered so the Explore
+    view can present an organized, alphabetized grid per language.
+    """
+    lang_list = [l.strip().lower() for l in (langs or "").split(",") if l.strip()]
+    lang_list = [l for l in lang_list if l in _ALPHABET_CHARS] or ["ar", "en", "fr"]
+    limit = max(1, min(25, int(limit or 12)))
+    tasks: list[tuple[str, str]] = []
+    for lang in lang_list:
+        for letter in _ALPHABET_CHARS[lang]:
+            tasks.append((lang, letter))
+
+    async def _one(client: httpx.AsyncClient, lang: str, letter: str) -> list[dict[str, Any]]:
+        lk = lang if lang in ("ar", "fr") else "en"
+        g_hl = {"ar": "ar", "fr": "fr"}.get(lk, "en-US")
+        g_gl = {"ar": "DZ", "fr": "FR"}.get(lk, "US")
+        from urllib.parse import quote_plus
+        url = f"https://news.google.com/rss/search?q={quote_plus(letter)}&hl={g_hl}&gl={g_gl}&ceil={g_gl}:{lk}"
+        try:
+            r = await client.get(url, timeout=12.0)
+            if r.status_code != 200 or not r.content:
+                return []
+            return _parse_feed_items(r.content, "Google News", "Search", limit_per_feed=limit)
+        except Exception:
+            return []
+
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(12.0, connect=5.0),
+        follow_redirects=True,
+        headers={"User-Agent": _ALPHABET_UA},
+    ) as client:
+        batches = await asyncio.gather(*[_one(client, lang, letter) for lang, letter in tasks], return_exceptions=True)
+
+    results: list[dict[str, Any]] = []
+    for (lang, letter), batch in zip(tasks, batches):
+        items = batch if isinstance(batch, list) else []
+        results.append({"lang": lang, "letter": letter, "items": items[:limit]})
+    return {"ok": True, "total": len(results), "results": results}
+
+
 # ---------------------------------------------------------------------------
 # Hugging Face Dataset + Local Disk Persistent Chat Sync (/api/chats)
 # ---------------------------------------------------------------------------

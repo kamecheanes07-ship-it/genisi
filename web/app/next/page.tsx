@@ -14,6 +14,7 @@ type Challenge = { challenge_id: string; question: string; options: string[]; po
 type Attachment = { name: string; mime: string; base64: string; dataUrl: string; kind: 'image' | 'audio' | 'video' | 'file'; text?: string };
 type View = 'chat' | 'image' | 'video' | 'music' | 'voice' | 'explore';
 type NewsItem = { title: string; url: string; image?: string; source: string; published_at?: string; category?: string; summary?: string };
+type AlphabetGroup = { lang: string; letter: string; items: NewsItem[] };
 type ImageModel = { id: string; name: string; desc: string };
 type GenImage = { id: string; url: string; prompt: string; ratio: string; model: string; ts: number };
 type GenVideo = { id: string; taskId: string; status: 'processing' | 'done' | 'failed'; url?: string; prompt: string; ratio: string; ts: number; error?: string };
@@ -203,6 +204,9 @@ export default function Home() {
   const [newsBusy, setNewsBusy] = useState(false);
   const [newsUpdated, setNewsUpdated] = useState<number | null>(null);
   const [newsError, setNewsError] = useState('');
+  const [alphabetGroups, setAlphabetGroups] = useState<AlphabetGroup[]>([]);
+  const [alphabetBusy, setAlphabetBusy] = useState(false);
+  const [alphabetLangs, setAlphabetLangs] = useState<Record<string, boolean>>({ ar: true, en: true, fr: true });
 
   // ── Image Studio state ──
   const [imgPrompt, setImgPrompt] = useState('');
@@ -267,6 +271,38 @@ export default function Home() {
     const timer = setInterval(() => void loadNews(true), 120_000);
     return () => clearInterval(timer);
   }, [loadNews]);
+
+  // ── Explore: alphabet-parallel news search ──
+  // Fires ONE request that searches every letter of every selected alphabet
+  // simultaneously (all in parallel at the same moment) and renders the results
+  // organized by (language, letter).
+  const loadAlphabetNews = useCallback(async () => {
+    setAlphabetBusy(true);
+    try {
+      const langs = Object.entries(alphabetLangs)
+        .filter(([, on]) => on)
+        .map(([l]) => l)
+        .join(',');
+      const response = await fetch(`/api/news/alphabet?langs=${encodeURIComponent(langs)}&limit=12`, { credentials: 'same-origin' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(apiError(data, 'تعذر تحميل الأخبار بحروف الأبجدية.'));
+      const groups = Array.isArray(data.results) ? (data.results as AlphabetGroup[]) : [];
+      setAlphabetGroups(groups);
+      setNewsUpdated(data.updated_at ?? Date.now());
+      setNewsError(groups.some((g) => g.items.length) ? '' : 'لا توجد نتائج للحروف حالياً. حاول التحديث بعد قليل.');
+    } catch (error) {
+      setNewsError(error instanceof Error ? error.message : 'تعذر تحميل الأخبار.');
+    } finally {
+      setAlphabetBusy(false);
+    }
+  }, [alphabetLangs]);
+
+  useEffect(() => {
+    if (view !== 'explore') return;
+    void loadAlphabetNews();
+    const timer = setInterval(() => void loadAlphabetNews(), 180_000);
+    return () => clearInterval(timer);
+  }, [view, loadAlphabetNews]);
 
   const loadChallenge = useCallback(async (mode: 'login' | 'register' = authMode) => {
     setChallenge(null); setAnswer(''); setAuthError('');
@@ -802,24 +838,40 @@ export default function Home() {
               <div className="explore-title"><Icon name="news" size={18} /><h2>اكسبلور الأخبار</h2></div>
               <div className="explore-meta">
                 {newsUpdated && <span className="explore-updated">آخر تحديث: {new Date(newsUpdated).toLocaleTimeString('ar-EG')}</span>}
-                <button className="explore-refresh" onClick={() => void loadNews(true)} disabled={newsBusy} title="تحديث فوري">
-                  <Icon name="refresh" size={15} /><span>{newsBusy ? 'جارٍ…' : 'تحديث'}</span>
+                <button className="explore-refresh" onClick={() => void loadAlphabetNews()} disabled={alphabetBusy} title="تحديث فوري">
+                  <Icon name="refresh" size={15} /><span>{alphabetBusy ? 'جارٍ…' : 'تحديث'}</span>
                 </button>
               </div>
             </div>
-            <p className="explore-sub">أخبار حية تتجدد بصور حقيقية مأخوذة مباشرة من المصادر.</p>
+            <p className="explore-sub">بحث متزامن بكل حروف الأبجدية (عربية / إنجليزية / فرنسية) في نفس اللحظة — النتائج تظهر منظمة.</p>
+            <div className="lang-toggles">
+              <button className={`lang-toggle${alphabetLangs.ar ? ' on' : ''}`} onClick={() => setAlphabetLangs((s) => ({ ...s, ar: !s.ar }))}>عربية</button>
+              <button className={`lang-toggle${alphabetLangs.en ? ' on' : ''}`} onClick={() => setAlphabetLangs((s) => ({ ...s, en: !s.en }))}>إنجليزية</button>
+              <button className={`lang-toggle${alphabetLangs.fr ? ' on' : ''}`} onClick={() => setAlphabetLangs((s) => ({ ...s, fr: !s.fr }))}>فرنسية</button>
+            </div>
           </div>
-          {newsError && news.length === 0 && <div className="explore-empty"><Icon name="alert" size={20} /><p>{newsError}</p></div>}
-          {news.length > 0 && <div className="news-grid">
-            {news.map((item, i) => (
-              <a className={`news-card${item.image ? '' : ' no-image'}`} key={`${item.url || item.title}-${i}`} href={item.url || '#'} target="_blank" rel="noopener noreferrer">
-                {item.image ? <div className="news-img"><img src={item.image} alt={item.title} loading="lazy" /><span className="news-source">{item.source}</span></div> : <div className="news-img no-img"><span className="news-source">{item.source}</span></div>}
-                <div className="news-body">
-                  <h3 className="news-title">{item.title}</h3>
-                  {item.published_at && <span className="news-time">{item.published_at}</span>}
+          {newsError && alphabetGroups.length === 0 && <div className="explore-empty"><Icon name="alert" size={20} /><p>{newsError}</p></div>}
+          {alphabetGroups.length > 0 && <div className="alphabet-sections">
+            {alphabetGroups.filter((g) => g.items.length).map((group) => {
+              const shown = group.items.slice(0, 6);
+              const extra = group.items.length - shown.length;
+              return (
+                <div className="alphabet-group" key={`${group.lang}-${group.letter}`}>
+                  <div className="alphabet-letter"><span>{group.letter}</span>{extra > 0 && <em>+{extra}</em>}</div>
+                  <div className="news-grid">
+                    {shown.map((item, i) => (
+                      <a className={`news-card${item.image ? '' : ' no-image'}`} key={`${group.lang}-${group.letter}-${i}`} href={item.url || '#'} target="_blank" rel="noopener noreferrer">
+                        {item.image ? <div className="news-img"><img src={item.image} alt={item.title} loading="lazy" /><span className="news-source">{item.source}</span></div> : <div className="news-img no-img"><span className="news-source">{item.source}</span></div>}
+                        <div className="news-body">
+                          <h3 className="news-title">{item.title}</h3>
+                          {item.published_at && <span className="news-time">{item.published_at}</span>}
+                        </div>
+                      </a>
+                    ))}
+                  </div>
                 </div>
-              </a>
-            ))}
+              );
+            })}
           </div>}
         </div>}
       </section>
