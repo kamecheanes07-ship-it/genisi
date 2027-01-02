@@ -12,7 +12,8 @@ type User = { email?: string; username?: string };
 type ToolTrace = { name: string; args?: Record<string, unknown>; result?: string; running: boolean };
 type Challenge = { challenge_id: string; question: string; options: string[]; pow_prefix: string; difficulty: number };
 type Attachment = { name: string; mime: string; base64: string; dataUrl: string; kind: 'image' | 'audio' | 'video' | 'file'; text?: string };
-type View = 'chat' | 'image' | 'video' | 'music' | 'voice';
+type View = 'chat' | 'image' | 'video' | 'music' | 'voice' | 'explore';
+type NewsItem = { title: string; url: string; image?: string; source: string; published_at?: string; category?: string; summary?: string };
 type ImageModel = { id: string; name: string; desc: string };
 type GenImage = { id: string; url: string; prompt: string; ratio: string; model: string; ts: number };
 type GenVideo = { id: string; taskId: string; status: 'processing' | 'done' | 'failed'; url?: string; prompt: string; ratio: string; ts: number; error?: string };
@@ -36,6 +37,7 @@ const STUDIO_VIEWS: { id: View; label: string; icon: string; hint: string }[] = 
   { id: 'video', label: 'فيديو ستوديو', icon: 'film', hint: 'ولّد مقاطع فيديو من وصف أو صورة' },
   { id: 'music', label: 'موسيقى', icon: 'music', hint: 'ولّد مقطوعة موسيقية' },
   { id: 'voice', label: 'صوت', icon: 'mic', hint: 'حوّل النص إلى كلام صوتي' },
+  { id: 'explore', label: 'اكسبلور', icon: 'news', hint: 'أخبار حية تتجدد بصور حقيقية من المصادر' },
 ];
 const freshSession = (): Session => ({ title: 'محادثة جديدة', ts: Date.now(), msgs: [] });
 
@@ -58,6 +60,7 @@ function Icon({ name, size = 20 }: { name: string; size?: number }) {
     video: <><rect x="3" y="5" width="14" height="14" rx="2" /><path d="m17 9 4-2v10l-4-2" /></>,
     music: <><path d="M9 18V5l11-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="17" cy="16" r="3" /></>,
     mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></>,
+    news: <><path d="M4 4h13a1 1 0 0 1 1 1v14a1 1 0 0 0 1 1H7a2 2 0 0 1-2-2V4Z" /><path d="M4 4a2 2 0 0 1 2-2h2" /><path d="M8 8h7M8 11h7M8 14h4" /></>,
     attach: <><path d="M20 11.5 12 19.5a4 4 0 0 1-5.6-5.6l8-8a2.8 2.8 0 0 1 4 4l-8 8a1.4 1.4 0 0 1-2-2l7.5-7.5" /></>,
     download: <><path d="M12 3v12m0 0 4-4m-4 4-4-4" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></>,
     refresh: <><path d="M21 12a9 9 0 1 1-2.6-6.4" /><path d="M21 4v5h-5" /></>,
@@ -195,6 +198,12 @@ export default function Home() {
   const [answer, setAnswer] = useState('');
   const [status, setStatus] = useState('');
 
+  // ── Explore (live news) state ──
+  const [news, setNews] = useState<NewsItem[]>([]);
+  const [newsBusy, setNewsBusy] = useState(false);
+  const [newsUpdated, setNewsUpdated] = useState<number | null>(null);
+  const [newsError, setNewsError] = useState('');
+
   // ── Image Studio state ──
   const [imgPrompt, setImgPrompt] = useState('');
   const [imgModel, setImgModel] = useState('DALL-E');
@@ -233,6 +242,31 @@ export default function Home() {
 
   const title = useMemo(() => session.msgs.length ? session.title : 'ما الذي يشغلك اليوم؟', [session]);
   const activeViewMeta = STUDIO_VIEWS.find((v) => v.id === view) || STUDIO_VIEWS[0];
+
+  // ── Explore: live news that refreshes continuously from real sources ──
+  const loadNews = useCallback(async (refresh = false) => {
+    setNewsBusy(true);
+    try {
+      const response = await fetch(`/api/news?lang=ar&limit=24${refresh ? '&refresh=1' : ''}`, { credentials: 'same-origin' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(apiError(data, 'تعذر تحميل الأخبار.'));
+      const items = Array.isArray(data.items) ? (data.items as NewsItem[]) : [];
+      setNews(items);
+      setNewsUpdated(data.updated_at ?? Date.now());
+      setNewsError(items.length ? '' : 'لا توجد أخبار حالياً. حاول التحديث بعد قليل.');
+    } catch (error) {
+      setNewsError(error instanceof Error ? error.message : 'تعذر تحميل الأخبار.');
+    } finally {
+      setNewsBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNews();
+    // Refresh continuously so the feed keeps changing every moment.
+    const timer = setInterval(() => void loadNews(true), 120_000);
+    return () => clearInterval(timer);
+  }, [loadNews]);
 
   const loadChallenge = useCallback(async (mode: 'login' | 'register' = authMode) => {
     setChallenge(null); setAnswer(''); setAuthError('');
@@ -759,6 +793,34 @@ export default function Home() {
             <button className="studio-generate" onClick={generateVoice} disabled={voiceBusy || !voiceText.trim()}><Icon name="mic" size={17} /><span>{voiceBusy ? 'يولد…' : 'توليد الكلام'}</span></button>
           </div>
           {voiceResult && <div className="studio-result"><div className="result-head"><Icon name="mic" size={18} /><span>النتيجة</span></div><audio src={voiceResult.url} controls autoPlay className="result-audio" /><p className="result-caption">{voiceResult.text}</p></div>}
+        </div>}
+
+        {/* ── EXPLORE VIEW (live news) ── */}
+        {view === 'explore' && <div className="studio studio-explore">
+          <div className="explore-bar">
+            <div className="explore-head">
+              <div className="explore-title"><Icon name="news" size={18} /><h2>اكسبلور الأخبار</h2></div>
+              <div className="explore-meta">
+                {newsUpdated && <span className="explore-updated">آخر تحديث: {new Date(newsUpdated).toLocaleTimeString('ar-EG')}</span>}
+                <button className="explore-refresh" onClick={() => void loadNews(true)} disabled={newsBusy} title="تحديث فوري">
+                  <Icon name="refresh" size={15} /><span>{newsBusy ? 'جارٍ…' : 'تحديث'}</span>
+                </button>
+              </div>
+            </div>
+            <p className="explore-sub">أخبار حية تتجدد بصور حقيقية مأخوذة مباشرة من المصادر.</p>
+          </div>
+          {newsError && news.length === 0 && <div className="explore-empty"><Icon name="alert" size={20} /><p>{newsError}</p></div>}
+          {news.length > 0 && <div className="news-grid">
+            {news.map((item, i) => (
+              <a className={`news-card${item.image ? '' : ' no-image'}`} key={`${item.url || item.title}-${i}`} href={item.url || '#'} target="_blank" rel="noopener noreferrer">
+                {item.image ? <div className="news-img"><img src={item.image} alt={item.title} loading="lazy" /><span className="news-source">{item.source}</span></div> : <div className="news-img no-img"><span className="news-source">{item.source}</span></div>}
+                <div className="news-body">
+                  <h3 className="news-title">{item.title}</h3>
+                  {item.published_at && <span className="news-time">{item.published_at}</span>}
+                </div>
+              </a>
+            ))}
+          </div>}
         </div>}
       </section>
 

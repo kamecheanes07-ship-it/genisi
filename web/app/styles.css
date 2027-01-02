@@ -104,6 +104,30 @@
 .result-audio{width:100%}
 .result-caption{margin:10px 0 0;font-size:.82rem;color:var(--muted)}
 
+/* Explore: live news */
+.explore-bar{margin-bottom:18px}
+.explore-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.explore-title{display:flex;align-items:center;gap:9px;color:#8aa6ff}
+.explore-title h2{font-size:1.15rem;margin:0}
+.explore-meta{display:flex;align-items:center;gap:12px}
+.explore-updated{font-size:.74rem;color:var(--muted)}
+.explore-refresh{display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface3);color:var(--text);font-size:.78rem;font-weight:600;cursor:pointer;transition:background .14s}
+.explore-refresh:hover:not(:disabled){background:var(--surface)}
+.explore-refresh:disabled{opacity:.5;cursor:default}
+.explore-sub{margin:8px 0 0;font-size:.82rem;color:var(--muted)}
+.explore-empty{display:flex;flex-direction:column;align-items:center;gap:10px;padding:48px 20px;color:var(--muted);text-align:center}
+.news-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}
+.news-card{display:flex;flex-direction:column;border-radius:14px;overflow:hidden;border:1px solid var(--line-strong);background:var(--surface);text-decoration:none;color:var(--text);transition:transform .14s,box-shadow .14s}
+.news-card:hover{transform:translateY(-2px);box-shadow:0 8px 22px rgba(0,0,0,.28)}
+.news-img{position:relative;aspect-ratio:16/9;background:var(--surface2);overflow:hidden}
+.news-img img{width:100%;height:100%;object-fit:cover;display:block}
+.news-img.no-image{aspect-ratio:auto;padding:18px;display:flex;align-items:flex-end}
+.news-source{position:absolute;top:8px;left:8px;padding:3px 9px;border-radius:999px;background:rgba(0,0,0,.72);color:#fff;font-size:.68rem;font-weight:600;backdrop-filter:blur(2px)}
+.news-img.no-image .news-source{position:static}
+.news-body{padding:12px 14px 14px}
+.news-title{font-size:.92rem;font-weight:600;line-height:1.45;margin:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.news-time{display:block;margin-top:7px;font-size:.7rem;color:var(--muted)}
+
 .studio-footer{padding-top:8px}
 
 /* Attachments (chat) */
@@ -127,6 +151,7 @@
   .tool-grid{grid-template-columns:repeat(2,1fr)}
   .studio-control-row{gap:16px}
   .image-gallery,.video-gallery{grid-template-columns:repeat(2,1fr)}
+  .news-grid{grid-template-columns:repeat(2,1fr)}
   .view-switcher{margin:10px 12px 0}
 }
 

@@ -4221,7 +4221,6 @@ async def fast_tts(text: str = "", lang: str = "ar") -> Response:
         raise HTTPException(502, f"TTS failed: {str(exc)[:120]}") from exc
 
 
-
 @app.post("/api/files/extract-text")
 async def extract_file_text(
     request: Request,
