@@ -1,35 +1,35 @@
-.agent-chip.tool-locked { color: #8c96a8; }
+.agent-chip.tool-locked { color: #64748b; }
 .agent-chip.tool-enabled {
-  border-color: rgba(124, 151, 255, 0.34);
-  background: rgba(124, 151, 255, 0.14);
-  color: #c8d3ff;
+  border-color: rgba(59, 91, 219, 0.28);
+  background: rgba(59, 91, 219, 0.08);
+  color: #2b44b8;
 }
-.agent-chip.tool-enabled .tool-dot { background: #6ee7c8; box-shadow: 0 0 8px rgba(110, 231, 200, 0.65); }
+.agent-chip.tool-enabled .tool-dot { background: #0d9488; box-shadow: 0 0 7px rgba(13, 148, 136, 0.45); }
 
 .agent-trace {
   margin-top: 14px;
   padding: 12px 14px;
-  border: 1px solid rgba(226, 232, 255, 0.1);
+  border: 1px solid rgba(15, 23, 42, 0.1);
   border-radius: 13px;
-  background: rgba(17, 22, 34, 0.72);
+  background: #f8fafc;
 }
 .trace-heading {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
-  color: #b7c4e8;
+  color: #1e293b;
   font-size: 12px;
   font-weight: 600;
 }
-.trace-heading svg { color: #9eb0ff; }
+.trace-heading svg { color: #3b5bdb; }
 .trace-step {
   display: flex;
   align-items: center;
   gap: 9px;
   min-width: 0;
   padding: 6px 2px;
-  color: #bac3d4;
+  color: #334155;
   font-size: 12px;
 }
 .trace-state {
@@ -39,13 +39,13 @@
   height: 20px;
   flex: none;
   border-radius: 50%;
-  background: rgba(110, 231, 200, 0.12);
-  color: #6ee7c8;
+  background: rgba(13, 148, 136, 0.12);
+  color: #0d9488;
   font-size: 11px;
 }
 .trace-state.working {
-  background: rgba(150, 170, 255, 0.14);
-  color: #b2c0ff;
+  background: rgba(59, 91, 219, 0.12);
+  color: #3b5bdb;
   animation: pulse 1s infinite;
 }
 .trace-name {
@@ -54,7 +54,7 @@
   direction: ltr;
   unicode-bidi: plaintext;
 }
-.trace-step details { margin-inline-start: auto; color: #8c96aa; }
+.trace-step details { margin-inline-start: auto; color: #64748b; }
 .trace-step summary { cursor: pointer; font-size: 11.5px; }
 .trace-step pre {
   max-width: min(460px, 72vw);
@@ -64,8 +64,8 @@
   padding: 9px 11px;
   border: 1px solid var(--line);
   border-radius: 9px;
-  background: #0a0d14;
-  color: #c2cde2;
+  background: #ffffff;
+  color: #0f172a;
   direction: ltr;
   text-align: left;
   white-space: pre-wrap;
