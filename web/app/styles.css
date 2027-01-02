@@ -138,6 +138,15 @@
 .alphabet-letter em{position:absolute;font-style:normal;font-size:.62rem;color:var(--muted);bottom:-6px;right:-6px;background:var(--surface);padding:1px 5px;border-radius:999px;border:1px solid var(--line)}
 .alphabet-group .news-grid{flex:1;min-width:0}
 
+/* Explore: loading + count */
+.explore-loading{display:flex;flex-direction:column;align-items:center;gap:14px;padding:48px 20px;color:var(--muted)}
+.loader-dots{display:flex;gap:8px}
+.loader-dots span{width:10px;height:10px;border-radius:50%;background:#8aa6ff;animation:bounce 1s infinite ease-in-out}
+.loader-dots span:nth-child(2){animation-delay:.15s}
+.loader-dots span:nth-child(3){animation-delay:.3s}
+@keyframes bounce{0%,80%,100%{transform:scale(.5);opacity:.5}40%{transform:scale(1);opacity:1}}
+.explore-count{font-size:.78rem;color:var(--muted);margin-bottom:14px}
+
 .studio-footer{padding-top:8px}
 
 /* Attachments (chat) */

@@ -850,29 +850,42 @@ export default function Home() {
               <button className={`lang-toggle${alphabetLangs.fr ? ' on' : ''}`} onClick={() => setAlphabetLangs((s) => ({ ...s, fr: !s.fr }))}>فرنسية</button>
             </div>
           </div>
-          {newsError && alphabetGroups.length === 0 && <div className="explore-empty"><Icon name="alert" size={20} /><p>{newsError}</p></div>}
-          {alphabetGroups.length > 0 && <div className="alphabet-sections">
-            {alphabetGroups.filter((g) => g.items.length).map((group) => {
-              const shown = group.items.slice(0, 6);
-              const extra = group.items.length - shown.length;
-              return (
-                <div className="alphabet-group" key={`${group.lang}-${group.letter}`}>
-                  <div className="alphabet-letter"><span>{group.letter}</span>{extra > 0 && <em>+{extra}</em>}</div>
-                  <div className="news-grid">
-                    {shown.map((item, i) => (
-                      <a className={`news-card${item.image ? '' : ' no-image'}`} key={`${group.lang}-${group.letter}-${i}`} href={item.url || '#'} target="_blank" rel="noopener noreferrer">
-                        {item.image ? <div className="news-img"><img src={item.image} alt={item.title} loading="lazy" /><span className="news-source">{item.source}</span></div> : <div className="news-img no-img"><span className="news-source">{item.source}</span></div>}
-                        <div className="news-body">
-                          <h3 className="news-title">{item.title}</h3>
-                          {item.published_at && <span className="news-time">{item.published_at}</span>}
-                        </div>
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>}
+          {alphabetBusy && alphabetGroups.length === 0 && (
+            <div className="explore-loading"><div className="loader-dots"><span></span><span></span><span></span></div><p>جارٍ البحث في كل حروف الأبجدية بالتوازي…</p></div>
+          )}
+          {!alphabetBusy && alphabetGroups.length === 0 && (
+            <div className="explore-empty"><Icon name="news" size={20} /><p>{newsError || 'جارِ تحميل الأخبار. حاول التحديث.'}</p></div>
+          )}
+          {alphabetGroups.length > 0 && (
+            <>
+              <div className="explore-count">{alphabetGroups.filter((g) => g.items.length).reduce((n, g) => n + g.items.length, 0)} خبر عبر {alphabetGroups.filter((g) => g.items.length).length} حرفاً</div>
+              <div className="alphabet-sections">
+                {alphabetGroups.filter((g) => g.items.length).map((group) => {
+                  const shown = group.items.slice(0, 6);
+                  const extra = group.items.length - shown.length;
+                  return (
+                    <div className="alphabet-group" key={`${group.lang}-${group.letter}`}>
+                      <div className="alphabet-letter"><span>{group.letter}</span>{extra > 0 && <em>+{extra}</em>}</div>
+                      <div className="news-grid">
+                        {shown.map((item, i) => (
+                          <a className={`news-card${item.image ? '' : ' no-image'}`} key={`${group.lang}-${group.letter}-${i}`} href={item.url || '#'} target="_blank" rel="noopener noreferrer">
+                            {item.image ? <div className="news-img"><img src={item.image} alt={item.title} loading="lazy" /><span className="news-source">{item.source}</span></div> : <div className="news-img no-img"><span className="news-source">{item.source}</span></div>}
+                            <div className="news-body">
+                              <h3 className="news-title">{item.title}</h3>
+                              {item.published_at && <span className="news-time">{item.published_at}</span>}
+                            </div>
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {alphabetGroups.length > 0 && alphabetGroups.every((g) => g.items.length === 0) && (
+                <div className="explore-empty"><Icon name="alert" size={20} /><p>{newsError || 'لا توجد نتائج للحروف حالياً. حاول التحديث بعد قليل.'}</p></div>
+              )}
+            </>
+          )}
         </div>}
       </section>
 
