@@ -18,3 +18,25 @@
 
 .classic-home{width:100%;height:100vh;height:100dvh;min-height:0;overflow:hidden;background:#060708}
 .classic-home-frame{display:block;width:100%;height:100%;border:0;background:#060708}
+
+/* Chat actions, code blocks, session delete, and error retry */
+.history-row{display:flex;align-items:center;gap:4px;min-width:0;border-radius:10px}
+.history-row .history-item{flex:1 1 auto;min-width:0}
+.history-del{flex:none;display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:#7e879b;cursor:pointer;opacity:.65;transition:opacity .15s,background .15s,color .15s}
+.history-row:hover .history-del,.history-del:focus-visible{opacity:1}
+.history-del:hover{background:rgba(255,107,107,.14);color:#ff8f8f}
+
+.md-code-wrap{margin:12px 0;border:1px solid rgba(224,232,255,.1);border-radius:11px;background:#0a0d14;overflow:hidden;direction:ltr;text-align:left}
+.md-code-bar{display:flex;align-items:center;justify-content:space-between;padding:6px 10px;border-bottom:1px solid rgba(224,232,255,.08);background:rgba(255,255,255,.03);color:#9aa6be;font:11.5px/1.3 var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace)}
+.md-code-copy{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border:1px solid rgba(224,232,255,.12);border-radius:6px;background:rgba(255,255,255,.04);color:#cad4e8;font:11.5px/1.2 inherit;cursor:pointer;transition:background .15s,border-color .15s}
+.md-code-copy:hover{background:rgba(124,151,255,.16);border-color:rgba(124,151,255,.35);color:#fff}
+.md-code-wrap pre{margin:0;padding:12px;overflow:auto;background:transparent;border:0}
+
+.msg-actions{display:flex;align-items:center;gap:6px;margin-top:8px}
+.msg-action-btn{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border:1px solid rgba(224,232,255,.09);border-radius:8px;background:rgba(255,255,255,.03);color:#a5b0c7;font-size:12px;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.msg-action-btn:hover{background:rgba(124,151,255,.14);border-color:rgba(124,151,255,.3);color:#e4ebff}
+
+.error-card{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin:12px 0;padding:12px 14px;border:1px solid rgba(255,107,107,.32);border-radius:12px;background:rgba(255,90,90,.08);color:#ffb4b4;font-size:13.5px}
+.error-card p{margin:0;flex:1 1 200px}
+.retry-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid rgba(255,150,150,.35);border-radius:8px;background:rgba(255,107,107,.16);color:#fff;font-size:12.5px;cursor:pointer;transition:background .15s}
+.retry-btn:hover{background:rgba(255,107,107,.28)}
